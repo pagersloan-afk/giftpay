@@ -54,6 +54,7 @@ function safeError(error) {
   return wrapped;
 }
 
+
 async function request(method, path, { params, body } = {}) {
   try {
     const response = await axios.request({
@@ -63,8 +64,38 @@ async function request(method, path, { params, body } = {}) {
       params,
       data: body,
     });
+
+    // Temporary debugging for public market data only.
+    if (
+      process.env.BUSHA_DEBUG === "true" &&
+      ["/v1/currencies", "/v1/pairs"].some(
+        (endpoint) => path === endpoint
+      )
+    ) {
+      console.log("[BUSHA DEBUG] Request:", method.toUpperCase(), path);
+      console.log("[BUSHA DEBUG] HTTP status:", response.status);
+      console.log(
+        "[BUSHA DEBUG] Provider response:",
+        JSON.stringify(response.data, null, 2)
+      );
+    }
+
     return response.data;
   } catch (error) {
+    if (
+      process.env.BUSHA_DEBUG === "true" &&
+      ["/v1/currencies", "/v1/pairs"].some(
+        (endpoint) => path === endpoint
+      )
+    ) {
+      console.error("[BUSHA DEBUG] Request:", method.toUpperCase(), path);
+      console.error("[BUSHA DEBUG] HTTP status:", error.response?.status);
+      console.error(
+        "[BUSHA DEBUG] Provider error:",
+        JSON.stringify(error.response?.data || error.message, null, 2)
+      );
+    }
+
     throw safeError(error);
   }
 }

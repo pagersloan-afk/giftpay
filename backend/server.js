@@ -67,6 +67,8 @@ const { flutterwaveTransferWebhook } = require("./src/webhooks/flutterwave.trans
 const clubkonnectProductsRoutes = require("./src/routes/clubkonnectProducts.routes");
 const transactionPinRoutes = require("./src/routes/transactionPin.routes.js");
 const bushaRoutes = require("./src/routes/busha.routes.js");
+const cryptoLedgerRoutes = require("./src/routes/cryptoLedger.routes");
+const cryptoTradeRoutes = require("./src/routes/cryptoTrade.routes");
 
 // IMPORTANT:
 // This is the actual Prestmit webhook handler.
@@ -291,6 +293,8 @@ app.use("/api/prestmit/sell", prestmitSellRoutes);
 
 // Busha crypto services. All endpoints require a verified GiftPay Firebase user.
 app.use("/api/crypto", authMiddleware, bushaRoutes);
+app.use("/api/crypto", authMiddleware, cryptoLedgerRoutes);
+app.use("/api/crypto", authMiddleware, cryptoTradeRoutes);
 
 // ============================================================
 // ClubKonnect / VTPass feature routes

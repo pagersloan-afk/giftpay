@@ -1,0 +1,13 @@
+'use strict';
+const express=require('express');
+const c=require('../controllers/cryptoTrade.controller');
+const router=express.Router();
+router.get('/customer/status',c.customerStatus);
+router.post('/quote/buy',c.buyQuote);
+router.post('/quote/sell',c.sellQuote);
+router.post('/buy',c.buy);
+router.post('/sell',c.sell);
+router.get('/history',c.history);
+router.get('/trades/:reference',c.tradeStatus);
+router.post('/trades/:reference/requery',c.requery);
+module.exports=router;

@@ -4,6 +4,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:http/http.dart' as http;
 import 'package:utilityhub/config/api.dart';
 
+/// GiftPay crypto endpoints: Busha market data, internal crypto ledger and trades.
 class CryptoApiService {
   static Future<Map<String, String>> _headers() async {
     final user = FirebaseAuth.instance.currentUser;
@@ -19,46 +20,99 @@ class CryptoApiService {
     };
   }
 
-  static Future<dynamic> _get(String path) async {
-    final response = await http.get(
-      Uri.parse(ApiConfig.apiRoute('/crypto$path')),
-      headers: await _headers(),
-    );
-    dynamic body;
+  static Future<dynamic> _request(
+    String method,
+    String path, {
+    Map<String, dynamic>? body,
+  }) async {
+    final uri = Uri.parse(ApiConfig.apiRoute('/crypto$path'));
+    final headers = await _headers();
+    late http.Response response;
+    if (method == 'POST') {
+      response = await http.post(
+        uri,
+        headers: headers,
+        body: jsonEncode(body ?? {}),
+      );
+    } else {
+      response = await http.get(uri, headers: headers);
+    }
+    dynamic decoded;
     try {
-      body = jsonDecode(response.body);
+      decoded = jsonDecode(response.body);
     } catch (_) {
       throw Exception('Invalid response from GiftPay Crypto.');
     }
-    if (response.statusCode < 200 || response.statusCode >= 300 ||
-        body is! Map || body['status'] != true) {
-      final message = body is Map
-          ? (body['message'] ?? 'Crypto request failed.').toString()
+    if (response.statusCode < 200 ||
+        response.statusCode >= 300 ||
+        decoded is! Map ||
+        decoded['status'] != true) {
+      final message = decoded is Map
+          ? (decoded['message'] ?? decoded['code'] ?? 'Crypto request failed.')
+                .toString()
           : 'Crypto request failed.';
       throw Exception(message);
     }
-    return body['data'];
+    return decoded['data'];
   }
+
+  static Future<dynamic> _get(String path) => _request('GET', path);
+  static Future<dynamic> _post(String path, Map<String, dynamic> body) =>
+      _request('POST', path, body: body);
 
   static Future<dynamic> getMyCustomerProfile() => _get('/customer/me');
-
-  static Future<dynamic> createMyCustomerProfile(Map<String, dynamic> profile) async {
-    final response = await http.post(
-      Uri.parse(ApiConfig.apiRoute('/crypto/customer/me')),
-      headers: await _headers(),
-      body: jsonEncode(profile),
-    );
-    dynamic body;
-    try { body = jsonDecode(response.body); } catch (_) {
-      throw Exception('Invalid response from GiftPay Crypto.');
-    }
-    if (response.statusCode < 200 || response.statusCode >= 300 ||
-        body is! Map || body['status'] != true) {
-      throw Exception(body is Map ? (body['message'] ?? 'Crypto profile creation failed.').toString() : 'Crypto profile creation failed.');
-    }
-    return body['data'];
-  }
-
+  static Future<dynamic> createMyCustomerProfile(
+    Map<String, dynamic> profile,
+  ) => _post('/customer/me', profile);
+  static Future<dynamic> getCustomerStatus() => _get('/customer/status');
   static Future<dynamic> getCurrencies() => _get('/currencies');
   static Future<dynamic> getPairs() => _get('/pairs');
+  static Future<dynamic> getWallets() => _get('/wallet');
+  static Future<dynamic> getWallet(String asset) =>
+      _get('/wallet/${Uri.encodeComponent(asset)}');
+  static Future<dynamic> getLedgerHistory({int limit = 30}) =>
+      _get('/ledger/history?limit=$limit');
+  static Future<dynamic> getTradeHistory({int limit = 30}) =>
+      _get('/history?limit=$limit');
+
+  static Future<dynamic> createBuyQuote({
+    required String asset,
+    required String amount,
+    required String requestId,
+  }) => _post('/quote/buy', {
+    'asset': asset,
+    'amount': amount,
+    'requestId': requestId,
+  });
+  static Future<dynamic> createSellQuote({
+    required String asset,
+    required String amount,
+    required String requestId,
+  }) => _post('/quote/sell', {
+    'asset': asset,
+    'amount': amount,
+    'requestId': requestId,
+  });
+  static Future<dynamic> executeBuy({
+    required String quoteId,
+    required String requestId,
+    required String transactionPin,
+  }) => _post('/buy', {
+    'quoteId': quoteId,
+    'requestId': requestId,
+    'transactionPin': transactionPin,
+  });
+  static Future<dynamic> executeSell({
+    required String quoteId,
+    required String requestId,
+    required String transactionPin,
+  }) => _post('/sell', {
+    'quoteId': quoteId,
+    'requestId': requestId,
+    'transactionPin': transactionPin,
+  });
+  static Future<dynamic> getTrade(String reference) =>
+      _get('/trades/${Uri.encodeComponent(reference)}');
+  static Future<dynamic> requeryTrade(String reference) =>
+      _post('/trades/${Uri.encodeComponent(reference)}/requery', {});
 }
