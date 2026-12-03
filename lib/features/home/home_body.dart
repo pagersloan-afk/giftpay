@@ -31,6 +31,69 @@ class _HomeBodyState extends State<HomeBody> {
     decimalDigits: 2,
   );
 
+  /// Removes mirrored transaction records before calculating money in/out.
+  ///
+  /// Wallet-funded services are commonly written to both:
+  ///   wallets/{uid}.transactions
+  ///   users/{uid}/transactions/{reference}
+  ///
+  /// Both entries describe one movement of money. Prefer the wallet record
+  /// because it represents the actual ledger movement; service-only records
+  /// are retained when no matching wallet record exists.
+  List<dynamic> _deduplicateMoneyTransactions(List<dynamic> source) {
+    final result = <Map<String, dynamic>>[];
+    final indexByIdentity = <String, int>{};
+
+    List<String> identitiesOf(Map<String, dynamic> tx) {
+      const fields = [
+        'id',
+        'reference',
+        'requestReference',
+        'requestId',
+        'transactionReference',
+        'transaction_reference',
+        'transactionId',
+        'transaction_id',
+        'orderId',
+      ];
+
+      return fields
+          .map((field) => tx[field]?.toString().trim() ?? '')
+          .where((value) => value.isNotEmpty)
+          .toSet()
+          .toList();
+    }
+
+    for (final raw in source) {
+      if (raw is! Map) continue;
+
+      final tx = Map<String, dynamic>.from(raw);
+      final identities = identitiesOf(tx);
+      final matchingIndexes = identities
+          .map((identity) => indexByIdentity[identity])
+          .whereType<int>()
+          .toSet();
+
+      if (matchingIndexes.isNotEmpty) {
+        // Keep the first occurrence. Wallet transactions are supplied first,
+        // so a mirrored service record cannot double the money-in/out total.
+        final existingIndex = matchingIndexes.first;
+        for (final identity in identities) {
+          indexByIdentity[identity] = existingIndex;
+        }
+        continue;
+      }
+
+      final newIndex = result.length;
+      result.add(tx);
+      for (final identity in identities) {
+        indexByIdentity[identity] = newIndex;
+      }
+    }
+
+    return result;
+  }
+
   void computeTotals(List<dynamic> transactions) {
     double inTotal = 0;
     double outTotal = 0;
@@ -357,11 +420,22 @@ class _HomeBodyState extends State<HomeBody> {
               return const Center(child: CircularProgressIndicator());
             }
 
-            final serviceTx = serviceSnap.data!.docs
-                .map((d) => d.data() as Map<String, dynamic>)
-                .toList();
+            // The wallet transaction array is the source of truth for
+            // money movement. Service transaction documents often mirror the
+            // same wallet-funded purchase using the same reference. Merge the
+            // two sources only after removing those mirrored entries.
+            final serviceTx = serviceSnap.data!.docs.map((d) {
+              return <String, dynamic>{
+                ...(d.data() as Map<String, dynamic>),
+                // Keep the Firestore document ID as a fallback identity.
+                'id': d.id,
+              };
+            }).toList();
 
-            final merged = [...walletTx, ...serviceTx];
+            final merged = _deduplicateMoneyTransactions([
+              if (walletTx is List) ...walletTx,
+              ...serviceTx,
+            ]);
 
             merged.sort((a, b) {
               final t1 = int.tryParse(a["timestamp"].toString()) ?? 0;

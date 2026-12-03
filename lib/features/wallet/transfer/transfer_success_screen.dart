@@ -279,7 +279,7 @@ class TransferSuccessScreen extends StatelessWidget {
                       SizedBox(
                         height: 50,
                         child: OutlinedButton(
-                          onPressed: () => Navigator.of(context).pop(),
+                          onPressed: () => Navigator.of(context).pushNamedAndRemoveUntil('/home', (route) => false),
                           style: OutlinedButton.styleFrom(
                             foregroundColor: Colors.white,
                             side: BorderSide(color: Colors.white.withOpacity(.20)),

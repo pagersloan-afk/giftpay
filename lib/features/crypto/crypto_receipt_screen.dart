@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:utilityhub/core/widgets/crypto_responsive_content.dart';
 import 'package:utilityhub/features/crypto/data/crypto_api_service.dart';
 
 class CryptoReceiptScreen extends StatefulWidget {
@@ -65,7 +66,7 @@ class _CryptoReceiptScreenState extends State<CryptoReceiptScreen> {
         backgroundColor: const Color(0xFF111820),
         title: const Text('Crypto receipt'),
       ),
-      body: ListView(
+      body: CryptoResponsiveContent(padding: EdgeInsets.zero, child: ListView(
         padding: const EdgeInsets.all(18),
         children: [
           Container(
@@ -178,7 +179,7 @@ class _CryptoReceiptScreenState extends State<CryptoReceiptScreen> {
             child: const Text('Done'),
           ),
         ],
-      ),
+      )),
     );
   }
 

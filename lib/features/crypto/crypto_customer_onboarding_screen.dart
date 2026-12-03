@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:utilityhub/core/widgets/crypto_responsive_content.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:utilityhub/features/crypto/data/crypto_api_service.dart';
 
@@ -93,7 +94,7 @@ class _CryptoCustomerOnboardingScreenState
       backgroundColor: const Color(0xFF111820),
       title: const Text('Crypto customer profile'),
     ),
-    body: Form(
+    body: CryptoResponsiveContent(padding: EdgeInsets.zero, child: Form(
       key: _form,
       child: ListView(
         padding: const EdgeInsets.all(18),
@@ -172,7 +173,7 @@ class _CryptoCustomerOnboardingScreenState
           ),
         ],
       ),
-    ),
+    )),
   );
   Widget _field(
     String label,

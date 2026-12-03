@@ -1,5 +1,6 @@
 import 'dart:math';
 import 'package:flutter/material.dart';
+import 'package:utilityhub/core/widgets/crypto_responsive_content.dart';
 import 'package:utilityhub/features/crypto/crypto_pin_dialog.dart';
 import 'package:utilityhub/features/crypto/crypto_receipt_screen.dart';
 import 'package:utilityhub/features/crypto/data/crypto_api_service.dart';
@@ -268,7 +269,7 @@ class _CryptoTradeScreenState extends State<CryptoTradeScreen> {
         backgroundColor: const Color(0xFF111820),
         title: Text(widget.isBuy ? 'Buy crypto' : 'Sell crypto'),
       ),
-      body: ListView(
+      body: CryptoResponsiveContent(padding: EdgeInsets.zero, child: ListView(
         padding: const EdgeInsets.all(18),
         children: [
           Container(
@@ -364,7 +365,7 @@ class _CryptoTradeScreenState extends State<CryptoTradeScreen> {
             style: TextStyle(color: Colors.white54, fontSize: 12, height: 1.45),
           ),
         ],
-      ),
+      )),
     );
   }
 

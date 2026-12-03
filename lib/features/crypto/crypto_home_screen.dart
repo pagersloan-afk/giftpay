@@ -4,14 +4,27 @@ import 'package:utilityhub/features/crypto/crypto_customer_onboarding_screen.dar
 import 'package:utilityhub/features/crypto/crypto_trade_screen.dart';
 import 'package:utilityhub/features/crypto/data/crypto_api_service.dart';
 
+/// GiftPay Crypto home dashboard.
+///
+/// The app-level AppResponsiveLayout already constrains this screen to
+/// ResponsiveContentWidth on desktop. This screen intentionally fills that
+/// available width instead of introducing a second, conflicting max width.
 class CryptoHomeScreen extends StatefulWidget {
   const CryptoHomeScreen({super.key});
+
   @override
   State<CryptoHomeScreen> createState() => _CryptoHomeScreenState();
 }
 
 class _CryptoHomeScreenState extends State<CryptoHomeScreen> {
+  static const _bg = Color(0xFF0D1117);
+  static const _surface = Color(0xFF111820);
+  static const _surface2 = Color(0xFF19232E);
+  static const _green = Color(0xFF20C997);
+  static const _blue = Color(0xFF3C8DFF);
+
   late Future<List<dynamic>> _load;
+
   @override
   void initState() {
     super.initState();
@@ -19,282 +32,135 @@ class _CryptoHomeScreenState extends State<CryptoHomeScreen> {
   }
 
   Future<List<dynamic>> _loadData() => Future.wait([
-    CryptoApiService.getWallets(),
-    CryptoApiService.getCurrencies(),
-    CryptoApiService.getPairs(),
-    CryptoApiService.getCustomerStatus(),
-  ]);
+        CryptoApiService.getWallets(),
+        CryptoApiService.getCurrencies(),
+        CryptoApiService.getPairs(),
+        CryptoApiService.getCustomerStatus(),
+      ]);
+
   void _refresh() => setState(() => _load = _loadData());
+
   List<dynamic> _items(dynamic value) => value is List
       ? value
       : value is Map && value['data'] is List
-      ? value['data'] as List
-      : const [];
-  Map<String, dynamic> _map(dynamic value) =>
-      value is Map ? Map<String, dynamic>.from(value) : <String, dynamic>{};
-  String _str(dynamic v, [String fallback = '—']) =>
-      v == null || v.toString().isEmpty ? fallback : v.toString();
-  String _asset(dynamic m) => _str(
-    m is Map ? (m['asset'] ?? m['code'] ?? m['currency'] ?? m['symbol']) : m,
-    'Asset',
-  ).toUpperCase();
+          ? value['data'] as List
+          : const [];
+
+  Map<String, dynamic> _map(dynamic value) => value is Map
+      ? Map<String, dynamic>.from(value)
+      : <String, dynamic>{};
+
+  String _str(dynamic value, [String fallback = '—']) =>
+      value == null || value.toString().trim().isEmpty
+          ? fallback
+          : value.toString();
+
+  String _asset(dynamic value) {
+    final map = value is Map ? value : const {};
+    return _str(
+      map['asset'] ?? map['code'] ?? map['currency'] ?? map['symbol'] ?? value,
+      'ASSET',
+    ).toUpperCase();
+  }
+
+  double _number(dynamic value) =>
+      double.tryParse(value?.toString() ?? '') ?? 0;
+
   @override
   Widget build(BuildContext context) {
-    const accent = Color(0xFF20C997);
     return Scaffold(
-      backgroundColor: const Color(0xFF0D1117),
+      backgroundColor: _bg,
       appBar: AppBar(
-        title: const Text('GiftPay Crypto'),
         backgroundColor: const Color(0xFF111820),
+        elevation: 0,
+        titleSpacing: 18,
+        title: const Text(
+          'GiftPay Crypto',
+          style: TextStyle(fontWeight: FontWeight.w700),
+        ),
         actions: [
           IconButton(
             tooltip: 'Refresh',
             onPressed: _refresh,
-            icon: const Icon(Icons.refresh),
+            icon: const Icon(Icons.refresh_rounded),
           ),
           IconButton(
-            tooltip: 'Trade history',
-            onPressed: () => Navigator.push(
-              context,
-              MaterialPageRoute(builder: (_) => const CryptoHistoryScreen()),
-            ),
-            icon: const Icon(Icons.history),
+            tooltip: 'Transaction history',
+            onPressed: _openHistory,
+            icon: const Icon(Icons.history_rounded),
           ),
+          const SizedBox(width: 6),
         ],
       ),
       body: FutureBuilder<List<dynamic>>(
         future: _load,
-        builder: (context, snap) {
-          if (snap.connectionState == ConnectionState.waiting)
-            return const Center(child: CircularProgressIndicator());
-          if (snap.hasError)
-            return Center(
-              child: Padding(
-                padding: const EdgeInsets.all(24),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(
-                      Icons.cloud_off,
-                      color: Colors.white54,
-                      size: 42,
-                    ),
-                    const SizedBox(height: 10),
-                    Text(
-                      snap.error.toString().replaceFirst('Exception: ', ''),
-                      style: const TextStyle(color: Colors.white70),
-                      textAlign: TextAlign.center,
-                    ),
-                    const SizedBox(height: 12),
-                    FilledButton(
-                      onPressed: _refresh,
-                      child: const Text('Try again'),
-                    ),
-                  ],
-                ),
-              ),
+        builder: (context, snapshot) {
+          if (snapshot.connectionState == ConnectionState.waiting) {
+            return const Center(
+              child: CircularProgressIndicator(color: _green),
             );
-          final wallets = _items(snap.data![0]);
-          final currencies = _items(snap.data![1]);
-          final pairs = _items(snap.data![2]);
-          final customer = _map(snap.data![3]);
+          }
+          if (snapshot.hasError) {
+            return _errorState(snapshot.error.toString());
+          }
+
+          final wallets = _items(snapshot.data![0]);
+          final currencies = _items(snapshot.data![1]);
+          final pairs = _items(snapshot.data![2]);
+          final customer = _map(snapshot.data![3]);
           final linked = customer['linked'] == true;
+          final funded = wallets
+              .where((wallet) => _number(_map(wallet)['total']) > 0)
+              .toList();
+          final totalAssets = funded.length;
+
           return RefreshIndicator(
+            color: _green,
+            backgroundColor: _surface,
             onRefresh: () async => _refresh(),
             child: ListView(
-              padding: const EdgeInsets.all(16),
+              padding: const EdgeInsets.fromLTRB(18, 16, 18, 28),
               children: [
-                Container(
-                  padding: const EdgeInsets.all(20),
-                  decoration: BoxDecoration(
-                    gradient: const LinearGradient(
-                      colors: [Color(0xFF123B35), Color(0xFF172B3A)],
-                    ),
-                    borderRadius: BorderRadius.circular(20),
-                  ),
-                  child: const Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Digital assets',
-                        style: TextStyle(color: Colors.white70),
-                      ),
-                      SizedBox(height: 8),
-                      Text(
-                        'Crypto on GiftPay',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 24,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      SizedBox(height: 6),
-                      Text(
-                        'Buy and sell supported assets with your GiftPay wallet.',
-                        style: TextStyle(color: Colors.white70),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 16),
-                if (!linked)
-                  Container(
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: Colors.orange.withOpacity(.12),
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                        color: Colors.orangeAccent.withOpacity(.3),
-                      ),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Icon(
-                              Icons.info_outline,
-                              color: Colors.orangeAccent,
-                            ),
-                            SizedBox(width: 10),
-                            Expanded(
-                              child: Text(
-                                'Your Busha customer profile is not linked yet. Complete customer profile setup before requesting crypto quotes.',
-                                style: TextStyle(
-                                  color: Colors.orangeAccent,
-                                  height: 1.35,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 12),
-                        SizedBox(
-                          width: double.infinity,
-                          child: OutlinedButton.icon(
-                            onPressed: _openCustomerSetup,
-                            icon: const Icon(Icons.person_add_alt_1),
-                            label: const Text('Complete crypto customer setup'),
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: Colors.orangeAccent,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                const SizedBox(height: 14),
-                Row(
-                  children: [
-                    Expanded(
-                      child: _actionButton(
-                        'Buy crypto',
-                        Icons.add_circle_outline,
-                        accent,
-                        () => _openTrade(true, wallets, linked),
-                        enabled: linked,
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: _actionButton(
-                        'Sell crypto',
-                        Icons.swap_horiz,
-                        const Color(0xFF3C8DFF),
-                        () => _openTrade(false, wallets, linked),
-                        enabled: linked,
-                      ),
-                    ),
-                  ],
+                _portfolioCard(totalAssets),
+                const SizedBox(height: 18),
+                _quickActions(wallets, linked),
+                if (!linked) ...[
+                  const SizedBox(height: 16),
+                  _customerSetupCard(),
+                ],
+                const SizedBox(height: 26),
+                _sectionHeading(
+                  'My crypto assets',
+                  trailing: '${wallets.length} wallets',
                 ),
                 const SizedBox(height: 10),
-                OutlinedButton.icon(
-                  onPressed: () => Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => const CryptoHistoryScreen(),
-                    ),
-                  ),
-                  icon: const Icon(Icons.receipt_long),
-                  label: const Text('View trade history'),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(vertical: 13),
-                  ),
-                ),
-                const SizedBox(height: 24),
-                _title('Your crypto wallets', wallets.length),
                 if (wallets.isEmpty)
-                  Container(
-                    padding: const EdgeInsets.all(15),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF111820),
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: const Text(
-                      'No crypto balances yet. Your purchased assets will appear here after confirmed settlement.',
-                      style: TextStyle(color: Colors.white60),
-                    ),
-                  ),
-                ...wallets.map((w) {
-                  final m = _map(w);
-                  final code = _asset(m);
-                  final available = _str(m['available'], '0');
-                  final reserved = _str(m['reserved'], '0');
-                  final total = _str(m['total'], '0');
-                  return Card(
-                    color: const Color(0xFF111820),
-                    child: ListTile(
-                      leading: CircleAvatar(
-                        backgroundColor: accent.withOpacity(.14),
-                        child: Text(
-                          code.length > 3 ? code.substring(0, 3) : code,
-                          style: const TextStyle(color: accent, fontSize: 11),
-                        ),
-                      ),
-                      title: Text(
-                        code,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      subtitle: Text(
-                        'Available $available  •  Reserved $reserved',
-                        style: const TextStyle(color: Colors.white60),
-                      ),
-                      trailing: Text(
-                        total,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                  );
-                }),
-                const SizedBox(height: 22),
-                _title('Supported assets', currencies.length),
-                _chips(currencies, (m) => _asset(m)),
-                const SizedBox(height: 22),
-                _title('Trading pairs', pairs.length),
-                _chips(
-                  pairs,
-                  (m) => _str(
-                    m is Map
-                        ? (m['symbol'] ?? m['code'] ?? m['base_currency'])
-                        : m,
-                    'Pair',
-                  ),
+                  _emptyWallets()
+                else
+                  ...wallets.map((wallet) => _walletTile(_map(wallet))),
+                const SizedBox(height: 26),
+                _sectionHeading(
+                  'Explore supported assets',
+                  trailing: '${currencies.length} assets',
                 ),
+                const SizedBox(height: 10),
+                _assetGrid(currencies),
+                const SizedBox(height: 24),
+                _sectionHeading(
+                  'Markets',
+                  trailing: '${pairs.length} pairs',
+                ),
+                const SizedBox(height: 10),
+                _marketsPanel(pairs),
                 const SizedBox(height: 18),
                 const Text(
-                  'Crypto balances are maintained in GiftPay’s internal ledger. Trades are credited or debited only after provider settlement is confirmed.',
+                  'Crypto balances are maintained in GiftPay’s internal ledger. '
+                  'Deposits and trades should only be credited after provider '
+                  'settlement has been verified.',
                   style: TextStyle(
                     color: Colors.white54,
                     fontSize: 12,
-                    height: 1.45,
+                    height: 1.5,
                   ),
                 ),
               ],
@@ -305,37 +171,512 @@ class _CryptoHomeScreenState extends State<CryptoHomeScreen> {
     );
   }
 
+  Widget _portfolioCard(int fundedAssets) {
+    return Container(
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFF123B35), Color(0xFF172B3A)],
+        ),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: Colors.white.withOpacity(.035)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'DIGITAL ASSETS',
+            style: TextStyle(
+              color: Colors.white70,
+              fontSize: 11,
+              letterSpacing: 1.15,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 9),
+          const Text(
+            'Your crypto portfolio',
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: 23,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          const SizedBox(height: 5),
+          const Text(
+            'Manage, receive and trade supported digital assets.',
+            style: TextStyle(color: Colors.white70, height: 1.4),
+          ),
+          const SizedBox(height: 20),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Assets with balance',
+                      style: TextStyle(color: Colors.white60, fontSize: 12),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      '$fundedAssets',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 32,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const Icon(
+                Icons.account_balance_wallet_outlined,
+                color: Color(0xFF8CCFC1),
+                size: 38,
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          const Text(
+            'Fiat portfolio valuation will appear when live asset pricing is available.',
+            style: TextStyle(color: Colors.white54, fontSize: 11, height: 1.4),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _quickActions(List<dynamic> wallets, bool linked) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final twoColumns = constraints.maxWidth >= 440;
+        final actions = [
+          _ActionData('Buy', Icons.add_circle_outline_rounded, _green,
+              () => _openTrade(true, wallets, linked), linked),
+          _ActionData('Sell', Icons.swap_horiz_rounded, _blue,
+              () => _openTrade(false, wallets, linked), linked),
+          _ActionData('Deposit', Icons.south_west_rounded, _green,
+              _showReceiveNotice, linked),
+          _ActionData('Send', Icons.north_east_rounded, _blue,
+              _showSendNotice, linked),
+        ];
+        return Wrap(
+          spacing: 10,
+          runSpacing: 10,
+          children: actions.map((action) {
+            final width = twoColumns
+                ? (constraints.maxWidth - 10) / 2
+                : (constraints.maxWidth - 30) / 4;
+            return SizedBox(
+              width: width,
+              child: _actionButton(action),
+            );
+          }).toList(),
+        );
+      },
+    );
+  }
+
+  Widget _actionButton(_ActionData action) {
+    return Material(
+      color: action.enabled ? action.color : Colors.white10,
+      borderRadius: BorderRadius.circular(18),
+      child: InkWell(
+        onTap: action.enabled ? action.onTap : null,
+        borderRadius: BorderRadius.circular(18),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 17, horizontal: 8),
+          child: Column(
+            children: [
+              Icon(
+                action.icon,
+                color: action.enabled ? Colors.black : Colors.white38,
+                size: 25,
+              ),
+              const SizedBox(height: 7),
+              Text(
+                action.label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: action.enabled ? Colors.black : Colors.white38,
+                  fontWeight: FontWeight.w800,
+                  fontSize: 13,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _customerSetupCard() {
+    return Container(
+      padding: const EdgeInsets.all(15),
+      decoration: BoxDecoration(
+        color: Colors.orange.withOpacity(.09),
+        borderRadius: BorderRadius.circular(15),
+        border: Border.all(color: Colors.orangeAccent.withOpacity(.25)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Row(
+            children: [
+              Icon(Icons.info_outline, color: Colors.orangeAccent),
+              SizedBox(width: 9),
+              Expanded(
+                child: Text(
+                  'Complete your crypto profile',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            'Link your Busha customer profile before using crypto services.',
+            style: TextStyle(color: Colors.white70, height: 1.4),
+          ),
+          const SizedBox(height: 11),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: OutlinedButton(
+              onPressed: _openCustomerSetup,
+              style: OutlinedButton.styleFrom(
+                foregroundColor: Colors.orangeAccent,
+              ),
+              child: const Text('Complete setup'),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _sectionHeading(String title, {required String trailing}) {
+    return Row(
+      children: [
+        Expanded(
+          child: Text(
+            title,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 17,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+        ),
+        Text(
+          trailing,
+          style: const TextStyle(color: Colors.white54, fontSize: 12),
+        ),
+      ],
+    );
+  }
+
+  Widget _emptyWallets() {
+    return Container(
+      padding: const EdgeInsets.all(17),
+      decoration: BoxDecoration(
+        color: _surface,
+        borderRadius: BorderRadius.circular(15),
+      ),
+      child: const Row(
+        children: [
+          Icon(Icons.account_balance_wallet_outlined, color: Colors.white38),
+          SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              'No crypto balances yet. Purchased assets and confirmed deposits will appear here.',
+              style: TextStyle(color: Colors.white60, height: 1.4),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _walletTile(Map<String, dynamic> wallet) {
+    final code = _asset(wallet);
+    final available = _str(wallet['available'], '0');
+    final reserved = _str(wallet['reserved'], '0');
+    final total = _str(wallet['total'], '0');
+    final color = _assetColor(code);
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 9),
+      padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 13),
+      decoration: BoxDecoration(
+        color: _surface,
+        borderRadius: BorderRadius.circular(15),
+        border: Border.all(color: Colors.white.withOpacity(.035)),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 42,
+            height: 42,
+            decoration: BoxDecoration(
+              color: color.withOpacity(.15),
+              shape: BoxShape.circle,
+            ),
+            alignment: Alignment.center,
+            child: Text(
+              code.length > 4 ? code.substring(0, 3) : code,
+              style: TextStyle(
+                color: color,
+                fontSize: 11,
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  _assetName(code),
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  '$code  ·  Available $available',
+                  style: const TextStyle(color: Colors.white54, fontSize: 11),
+                ),
+                if (_number(reserved) > 0)
+                  Text(
+                    'Reserved $reserved',
+                    style: const TextStyle(
+                      color: Colors.orangeAccent,
+                      fontSize: 10,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Text(
+                total,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const Text(
+                'Total',
+                style: TextStyle(color: Colors.white38, fontSize: 10),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _assetGrid(List<dynamic> currencies) {
+    if (currencies.isEmpty) {
+      return const Text(
+        'Supported assets are temporarily unavailable.',
+        style: TextStyle(color: Colors.white54),
+      );
+    }
+    final unique = <String>{};
+    final assets = currencies
+        .map(_asset)
+        .where((code) => code != 'ASSET' && unique.add(code))
+        .toList();
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: assets.take(70).map((code) {
+        return Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+          decoration: BoxDecoration(
+            color: _surface2,
+            borderRadius: BorderRadius.circular(11),
+            border: Border.all(color: Colors.white.withOpacity(.07)),
+          ),
+          child: Text(
+            code,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        );
+      }).toList(),
+    );
+  }
+
+  Widget _marketsPanel(List<dynamic> pairs) {
+    final labels = pairs.map((item) {
+      final map = item is Map ? item : const {};
+      final base = map['base_currency'] ?? map['base'] ?? map['base_asset'];
+      final quote = map['quote_currency'] ?? map['quote'] ?? map['quote_asset'];
+      final symbol = map['symbol'] ?? map['code'] ?? map['id'];
+      if (base != null && quote != null) return '$base / $quote';
+      return _str(symbol, 'Market pair');
+    }).toList();
+
+    return Container(
+      decoration: BoxDecoration(
+        color: _surface,
+        borderRadius: BorderRadius.circular(15),
+      ),
+      child: ExpansionTile(
+        collapsedIconColor: Colors.white60,
+        iconColor: _green,
+        title: const Text(
+          'Browse trading pairs',
+          style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700),
+        ),
+        subtitle: Text(
+          '${pairs.length} provider pairs',
+          style: const TextStyle(color: Colors.white54, fontSize: 11),
+        ),
+        childrenPadding: const EdgeInsets.fromLTRB(13, 0, 13, 14),
+        children: [
+          if (labels.isEmpty)
+            const Text(
+              'No market pairs available.',
+              style: TextStyle(color: Colors.white54),
+            )
+          else
+            Wrap(
+              spacing: 7,
+              runSpacing: 7,
+              children: labels.take(60).map((label) {
+                return Chip(
+                  label: Text(label),
+                  backgroundColor: _surface2,
+                  side: BorderSide(color: Colors.white.withOpacity(.07)),
+                  labelStyle: const TextStyle(
+                    color: Colors.white70,
+                    fontSize: 11,
+                  ),
+                );
+              }).toList(),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _errorState(String error) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.cloud_off, color: Colors.white54, size: 42),
+            const SizedBox(height: 10),
+            Text(
+              error.replaceFirst('Exception: ', ''),
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Colors.white70),
+            ),
+            const SizedBox(height: 12),
+            FilledButton(
+              onPressed: _refresh,
+              child: const Text('Try again'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Color _assetColor(String code) {
+    switch (code) {
+      case 'BTC':
+        return const Color(0xFFF7931A);
+      case 'ETH':
+        return const Color(0xFF8297F8);
+      case 'USDT':
+      case 'USDC':
+        return const Color(0xFF26A17B);
+      case 'BNB':
+        return const Color(0xFFF3BA2F);
+      case 'SOL':
+        return const Color(0xFF9A7BFF);
+      default:
+        return _green;
+    }
+  }
+
+  String _assetName(String code) {
+    const names = {
+      'BTC': 'Bitcoin',
+      'ETH': 'Ethereum',
+      'USDT': 'Tether',
+      'USDC': 'USD Coin',
+      'BNB': 'BNB',
+      'SOL': 'Solana',
+      'XRP': 'XRP',
+      'ADA': 'Cardano',
+      'DOGE': 'Dogecoin',
+      'LTC': 'Litecoin',
+      'TRX': 'TRON',
+    };
+    return names[code] ?? code;
+  }
+
   Future<void> _openCustomerSetup() async {
     final done = await Navigator.push<bool>(
       context,
-      MaterialPageRoute(builder: (_) => const CryptoCustomerOnboardingScreen()),
+      MaterialPageRoute(
+        builder: (_) => const CryptoCustomerOnboardingScreen(),
+      ),
     );
     if (done == true && mounted) _refresh();
   }
 
-  Future<void> _openTrade(bool buy, List<dynamic> wallets, bool linked) async {
+  Future<void> _openTrade(
+    bool buy,
+    List<dynamic> wallets,
+    bool linked,
+  ) async {
     if (!linked) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Busha customer linking is required before trading.'),
+          content: Text('Complete your crypto customer setup first.'),
         ),
       );
       return;
     }
+
     if (buy) {
       await Navigator.push(
         context,
-        MaterialPageRoute(builder: (_) => const CryptoTradeScreen(isBuy: true)),
+        MaterialPageRoute(
+          builder: (_) => const CryptoTradeScreen(isBuy: true),
+        ),
       );
     } else {
       final assets = wallets
-          .where((w) {
-            final m = _map(w);
-            return (double.tryParse(_str(m['available'], '0')) ?? 0) > 0;
-          })
+          .where((wallet) => _number(_map(wallet)['available']) > 0)
           .map(_asset)
-          .where((a) => a != 'ASSET')
+          .where((asset) => asset != 'ASSET')
           .toList();
+
       if (assets.isEmpty) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
@@ -344,99 +685,109 @@ class _CryptoHomeScreenState extends State<CryptoHomeScreen> {
         );
         return;
       }
+
       final selected = await showModalBottomSheet<String>(
         context: context,
-        backgroundColor: const Color(0xFF111820),
-        builder: (ctx) => SafeArea(
+        backgroundColor: _surface,
+        builder: (sheetContext) => SafeArea(
           child: ListView(
             shrinkWrap: true,
             children: [
               const Padding(
-                padding: EdgeInsets.all(16),
+                padding: EdgeInsets.all(17),
                 child: Text(
-                  'Choose asset to sell',
+                  'Choose an asset to sell',
                   style: TextStyle(
                     color: Colors.white,
+                    fontWeight: FontWeight.w800,
                     fontSize: 18,
-                    fontWeight: FontWeight.bold,
                   ),
                 ),
               ),
               ...assets.map(
-                (a) => ListTile(
-                  title: Text(a, style: const TextStyle(color: Colors.white)),
-                  onTap: () => Navigator.pop(ctx, a),
+                (asset) => ListTile(
+                  title: Text(
+                    asset,
+                    style: const TextStyle(color: Colors.white),
+                  ),
+                  trailing: const Icon(
+                    Icons.chevron_right,
+                    color: Colors.white54,
+                  ),
+                  onTap: () => Navigator.pop(sheetContext, asset),
                 ),
               ),
             ],
           ),
         ),
       );
-      if (selected != null && mounted)
+
+      if (selected != null && mounted) {
         await Navigator.push(
           context,
           MaterialPageRoute(
-            builder: (_) =>
-                CryptoTradeScreen(isBuy: false, initialAsset: selected),
+            builder: (_) => CryptoTradeScreen(
+              isBuy: false,
+              initialAsset: selected,
+            ),
           ),
         );
+      }
     }
     if (mounted) _refresh();
   }
 
-  Widget _actionButton(
-    String label,
-    IconData icon,
-    Color color,
-    VoidCallback action, {
-    bool enabled = true,
-  }) => FilledButton.icon(
-    onPressed: enabled ? action : null,
-    style: FilledButton.styleFrom(
-      backgroundColor: color,
-      foregroundColor: Colors.black,
-      disabledBackgroundColor: Colors.white12,
-      disabledForegroundColor: Colors.white38,
-      padding: const EdgeInsets.symmetric(vertical: 14),
-    ),
-    icon: Icon(icon),
-    label: Text(label, style: const TextStyle(fontWeight: FontWeight.w700)),
-  );
-  Widget _title(String title, int count) => Padding(
-    padding: const EdgeInsets.only(bottom: 10),
-    child: Row(
-      children: [
-        Text(
-          title,
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 17,
-            fontWeight: FontWeight.bold,
+  void _openHistory() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const CryptoHistoryScreen()),
+    );
+  }
+
+  void _showReceiveNotice() {
+    _showFlowNotice(
+      'Deposit crypto',
+      'The Receive screen and customer-specific deposit-address flow must be installed and enabled before customers send funds to a GiftPay address.',
+    );
+  }
+
+  void _showSendNotice() {
+    _showFlowNotice(
+      'Send crypto',
+      'The Send screen must be connected to the verified withdrawal endpoint and transaction authorization before withdrawals can be enabled.',
+    );
+  }
+
+  void _showFlowNotice(String title, String message) {
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: _surface,
+        title: Text(title, style: const TextStyle(color: Colors.white)),
+        content: Text(message, style: const TextStyle(color: Colors.white70)),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Close'),
           ),
-        ),
-        const SizedBox(width: 8),
-        Text('$count', style: const TextStyle(color: Colors.white54)),
-      ],
-    ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ActionData {
+  final String label;
+  final IconData icon;
+  final Color color;
+  final VoidCallback onTap;
+  final bool enabled;
+
+  const _ActionData(
+    this.label,
+    this.icon,
+    this.color,
+    this.onTap,
+    this.enabled,
   );
-  Widget _chips(List<dynamic> values, String Function(dynamic) label) =>
-      values.isEmpty
-      ? const Text(
-          'No data available.',
-          style: TextStyle(color: Colors.white54),
-        )
-      : Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: values
-              .take(40)
-              .map(
-                (item) => Chip(
-                  label: Text(label(item)),
-                  backgroundColor: const Color(0xFF19232E),
-                  labelStyle: const TextStyle(color: Colors.white),
-                ),
-              )
-              .toList(),
-        );
 }

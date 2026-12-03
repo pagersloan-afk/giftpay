@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:utilityhub/core/widgets/crypto_responsive_content.dart';
 import 'package:utilityhub/features/crypto/crypto_receipt_screen.dart';
 import 'package:utilityhub/features/crypto/data/crypto_api_service.dart';
 
@@ -49,7 +50,7 @@ class _CryptoHistoryScreenState extends State<CryptoHistoryScreen> {
           IconButton(onPressed: _refresh, icon: const Icon(Icons.refresh)),
         ],
       ),
-      body: FutureBuilder<dynamic>(
+      body: CryptoResponsiveContent(padding: EdgeInsets.zero, child: FutureBuilder<dynamic>(
         future: _history,
         builder: (context, snap) {
           if (snap.connectionState == ConnectionState.waiting) {
@@ -155,7 +156,7 @@ class _CryptoHistoryScreenState extends State<CryptoHistoryScreen> {
             ),
           );
         },
-      ),
+      )),
     );
   }
 }
