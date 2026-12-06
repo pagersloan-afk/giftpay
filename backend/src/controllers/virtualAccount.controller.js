@@ -8,6 +8,29 @@ function paystackErrorMessage(error) {
   return error.response?.data?.message || error.response?.data?.errors?.[0]?.message || error.message || "Paystack request failed";
 }
 
+// Compare the GiftPay profile's first and last names with the bank-resolved
+// account holder name. Middle names and punctuation are tolerated, but both
+// registered name parts must be present in the verified bank-account name.
+function normalizeNameTokens(value) {
+  return String(value || "")
+    .normalize("NFKD")
+    .replace(/[\\u0300-\\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim()
+    .split(/\\s+/)
+    .filter(Boolean);
+}
+
+function accountNameMatchesProfile(accountName, firstName, lastName) {
+  const verified = new Set(normalizeNameTokens(accountName));
+  const first = normalizeNameTokens(firstName);
+  const last = normalizeNameTokens(lastName);
+  return first.length > 0 && last.length > 0 &&
+    first.every((token) => verified.has(token)) &&
+    last.every((token) => verified.has(token));
+}
+
 exports.getVirtualAccountConfig = async (req, res) => {
   const provider = getActiveProvider();
   return res.json({
@@ -105,6 +128,17 @@ exports.preparePaystackVirtualAccount = async (req, res) => {
       return res.status(422).json({ status: false, message: "We could not verify this bank account. Check the bank and account number and try again." });
     }
 
+    const verifiedAccountName = String(resolved.data.data.account_name).trim();
+    if (!accountNameMatchesProfile(verifiedAccountName, firstName, lastName)) {
+      return res.status(422).json({
+        status: false,
+        code: "ACCOUNT_NAME_MISMATCH",
+        message: "The verified bank-account name does not match your GiftPay first and last names. Please correct your GiftPay profile before continuing.",
+        verifiedAccountName,
+        registeredName: `${firstName} ${lastName}`.trim(),
+      });
+    }
+
     // Store only a mapping and masked verification metadata. Do not persist BVN or the full personal bank account number.
     await db.collection("paystack_customer_map").doc(email).set({
       userId,
@@ -120,7 +154,7 @@ exports.preparePaystackVirtualAccount = async (req, res) => {
       paystackBankVerification: {
         bankCode,
         bankName: String(resolved.data.data.bank_name || ""),
-        accountName: String(resolved.data.data.account_name),
+        accountName: verifiedAccountName,
         accountNumberLast4: accountNumber.slice(-4),
         verifiedAt: admin.firestore.FieldValue.serverTimestamp(),
       },
@@ -146,7 +180,7 @@ exports.preparePaystackVirtualAccount = async (req, res) => {
       status: true,
       statusCode: "pending",
       message: "Your bank account was verified and Paystack is assigning your permanent GiftPay account. We will update it automatically when Paystack confirms the assignment.",
-      verifiedAccountName: resolved.data.data.account_name,
+      verifiedAccountName,
     });
   } catch (error) {
     const message = paystackErrorMessage(error);

@@ -20,6 +20,7 @@ import 'package:utilityhub/features/notifications/notification_center.dart';
 
 // GLOBAL BACKGROUND WRAPPER
 import 'package:utilityhub/core/widgets/giftpay_background.dart';
+import 'package:utilityhub/core/security/inactivity_lock_gate.dart';
 
 // SPLASH SCREEN
 import 'package:utilityhub/features/splash/giftpay_splash.dart';
@@ -112,7 +113,9 @@ class UtilityHubApp extends StatelessWidget {
           return currentChild;
         }
 
-        return GiftPayBackground(child: currentChild);
+        return GiftPayBackground(
+          child: InactivityLockGate(child: currentChild),
+        );
       },
 
       // =========================================================================

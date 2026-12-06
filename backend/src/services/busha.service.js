@@ -32,7 +32,7 @@ function sanitize(value, key = "") {
   return value;
 }
 
-function config() {
+function config(profileId) {
   const token = process.env.BUSHA_API_TOKEN;
 
   if (!token || !token.trim()) {
@@ -50,10 +50,11 @@ function config() {
       Accept: "application/json",
       "Content-Type": "application/json",
       Authorization: `Bearer ${token.trim()}`,
-      ...(process.env.BUSHA_PROFILE_ID
+      ...((String(profileId || process.env.BUSHA_PROFILE_ID || "").trim())
         ? {
-            "X-BU-PROFILE-ID":
-              process.env.BUSHA_PROFILE_ID.trim(),
+            "X-BU-PROFILE-ID": String(
+              profileId || process.env.BUSHA_PROFILE_ID
+            ).trim(),
           }
         : {}),
     },
@@ -96,7 +97,7 @@ function safeError(error) {
   return wrapped;
 }
 
-async function request(method, path, { params, body } = {}) {
+async function request(method, path, { params, body, profileId } = {}) {
   const isCustomerEndpoint = path === CUSTOMER_PATH;
 
   try {
@@ -111,7 +112,7 @@ async function request(method, path, { params, body } = {}) {
     }
 
     const response = await axios.request({
-      ...config(),
+      ...config(profileId),
       method,
       url: path,
       params,
@@ -202,8 +203,8 @@ module.exports = {
   getCurrencies: (params) =>
     request("get", "/v1/currencies", { params }),
 
-  getCurrency: (code) =>
-    request("get", `/v1/currencies/${encodeURIComponent(code)}`),
+  getCurrency: (code, profileId) =>
+    request("get", `/v1/currencies/${encodeURIComponent(code)}`, { profileId }),
 
   getPairs: (params) =>
     request("get", "/v1/pairs", { params }),
@@ -217,8 +218,8 @@ module.exports = {
   getQuotes: (params) =>
     request("get", "/v1/quotes", { params }),
 
-  createQuote: (body) =>
-    request("post", "/v1/quotes", { body }),
+  createQuote: (body, profileId) =>
+    request("post", "/v1/quotes", { body, profileId }),
 
   getQuote: (id) =>
     request("get", `/v1/quotes/${encodeURIComponent(id)}`),
@@ -229,11 +230,11 @@ module.exports = {
   getTransaction: (id) =>
     request("get", `/v1/transactions/${encodeURIComponent(id)}`),
 
-  getDepositAddress: (code) =>
-    request("get", `/v1/addresses/${encodeURIComponent(code)}`),
+  getDepositAddress: (code, profileId) =>
+    request("get", `/v1/addresses/${encodeURIComponent(code)}`, { profileId }),
 
-  regenerateDepositAddress: (body) =>
-    request("post", "/v1/addresses/regenerate", { body }),
+  regenerateDepositAddress: (body, profileId) =>
+    request("post", "/v1/addresses/regenerate", { body, profileId }),
 
   getRecipients: (params) =>
     request("get", "/v1/recipients", { params }),
@@ -247,9 +248,9 @@ module.exports = {
   deleteRecipient: (id) =>
     request("delete", `/v1/recipients/${encodeURIComponent(id)}`),
 
-  createTransfer: (body) =>
-    request("post", "/v1/transfers", { body }),
+  createTransfer: (body, profileId) =>
+    request("post", "/v1/transfers", { body, profileId }),
 
-  getTransfer: (id) =>
-    request("get", `/v1/transfers/${encodeURIComponent(id)}`),
+  getTransfer: (id, profileId) =>
+    request("get", `/v1/transfers/${encodeURIComponent(id)}`, { profileId }),
 };
