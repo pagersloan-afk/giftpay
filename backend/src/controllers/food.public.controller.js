@@ -28,7 +28,8 @@ async function getPublicRestaurantProfile(req, res) {
       return fail(res, 404, "Restaurant not found");
     }
     const merchant = merchantDoc.data() || {};
-    if (merchant.status !== "approved" || merchant.isActive === false) {
+    if (merchant.status !== "approved" || merchant.isActive === false ||
+        (merchant.businessCategory && merchant.businessCategory !== "food")) {
       return fail(res, 404, "Restaurant not found");
     }
 

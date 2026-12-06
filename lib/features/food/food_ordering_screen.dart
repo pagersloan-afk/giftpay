@@ -9,11 +9,11 @@ import 'package:utilityhub/config/api.dart';
 import 'package:utilityhub/core/widgets/app_responsive_layout.dart';
 import 'package:utilityhub/core/widgets/giftpay_background.dart';
 import 'package:utilityhub/features/food/food_merchant_access.dart';
-import 'package:utilityhub/features/food/food_merchant_screen.dart';
+import 'package:utilityhub/features/food/marketplace_seller_screen.dart';
+import 'package:utilityhub/features/food/marketplace_screen.dart';
 import 'package:utilityhub/features/food/food_merchant_launcher.dart';
 
 part 'food_item_detail_screen.dart';
-part 'food_ordering_access_section.dart';
 part 'food_ordering_api_section.dart';
 part 'food_ordering_cart_section.dart';
 part 'food_ordering_orders_section.dart';
@@ -70,6 +70,68 @@ class _FoodOrderingScreenState extends State<FoodOrderingScreen>
     super.dispose();
   }
 
+
+  Future<void> _checkMerchantAccess() async {
+    debugPrint('[GiftPay Food] Starting merchant access check.');
+    try {
+      final allowed = await FoodMerchantAccess.check();
+      debugPrint('[GiftPay Food] Merchant access result: isMerchant=$allowed');
+      if (!mounted) return;
+      setState(() => _isFoodMerchant = allowed);
+      if (!allowed) {
+        debugPrint('[GiftPay Food] Access denied by the API. The merchant icon stays hidden.');
+      }
+    } catch (e, stackTrace) {
+      debugPrint('[GiftPay Food] Merchant access check FAILED: $e');
+      debugPrintStack(stackTrace: stackTrace);
+      if (!mounted) return;
+      setState(() => _isFoodMerchant = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Merchant access check failed: ${e.toString().replaceFirst('Exception: ', '')}'),
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 8),
+        ),
+      );
+    }
+  }
+
+  Future<void> _openMerchantDashboard() async {
+    try {
+      final allowed = await FoodMerchantAccess.check();
+      if (!mounted) return;
+      if (!allowed) {
+        setState(() => _isFoodMerchant = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('This account is not authorized to manage GiftPay Food.'),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+        return;
+      }
+      await Navigator.of(context).push(
+        MaterialPageRoute(builder: (_) => const MarketplaceSellerScreen()),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(e.toString().replaceFirst('Exception: ', '')),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
+  }
+
+  void _tabChanged() {
+    if (!mounted) return;
+    setState(() {});
+    if (_tabs.index == 1 && !_tabs.indexIsChanging) {
+      _loadOrders();
+    }
+  }
+
   @override
   Widget build(BuildContext context) => Theme(
     data: Theme.of(context).copyWith(
@@ -123,17 +185,24 @@ class _FoodOrderingScreenState extends State<FoodOrderingScreen>
             },
             icon: const Icon(Icons.forum_outlined, color: cyan),
           ),
+          IconButton(
+            tooltip: 'Explore GiftPay Marketplace',
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => const MarketplaceScreen()),
+            ),
+            icon: const Icon(Icons.shopping_bag_outlined, color: cyan),
+          ),
           if (_isFoodMerchant)
             IconButton(
-              tooltip: 'Restaurant access',
+              tooltip: 'Seller Center',
               onPressed: _openMerchantDashboard,
               icon: const Icon(Icons.storefront_rounded, color: cyan),
             )
           else
             IconButton(
               tooltip: FoodMerchantAccess.applicationStatus == 'pending'
-                  ? 'Merchant application status'
-                  : 'Apply for restaurant access',
+                  ? 'Seller application status'
+                  : 'Become a GiftPay Seller',
               onPressed: () => openFoodMerchantDashboard(context),
               icon: Icon(
                 FoodMerchantAccess.applicationStatus == 'pending'

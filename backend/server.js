@@ -60,6 +60,7 @@ const monnifyBillsRoutes = require("./src/routes/monnifyBills.routes");
 const foodRoutes = require("./src/routes/food.routes.js");
 const foodChatRoutes = require("./src/routes/foodChat.routes.js");
 const foodMerchantAdminRoutes = require("./src/routes/foodMerchantAdmin.routes.js");
+const marketplaceRoutes = require("./src/routes/marketplace.routes.js");
 const kycAdminRoutes = require("./src/routes/kycAdmin.routes.js");
 const virtualAccountRoutes = require("./src/routes/virtualAccount.routes");
 const { paystackWebhook } = require("./src/webhooks/paystack.webhook");
@@ -284,6 +285,7 @@ app.use("/api/admin", kycAdminRoutes);
 app.use("/api/food", foodRoutes);
 app.use("/api/food-admin", foodMerchantAdminRoutes);
 app.use("/api/food-chat", foodChatRoutes);
+app.use("/api/marketplace", marketplaceRoutes);
 
 // ============================================================
 // Prestmit API routes

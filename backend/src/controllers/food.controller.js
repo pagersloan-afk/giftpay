@@ -46,7 +46,9 @@ async function isMerchant(req) {
     const merchantDoc = await db.collection("foodMerchants").doc(uid).get();
     if (merchantDoc.exists) {
       const merchant = merchantDoc.data() || {};
-      return merchant.status === "approved" && merchant.isActive !== false;
+      const isApproved = merchant.status === "approved" && merchant.isActive !== false;
+      // The legacy food endpoints remain available only to food-category sellers.
+      return isApproved && (!merchant.businessCategory || merchant.businessCategory === "food");
     }
   } catch (err) {
     console.error("Food merchant lookup error:", err.message || err);
@@ -61,22 +63,39 @@ async function getMerchantAccess(req, res) {
   const uid = uidOf(req);
   let merchant = false;
   let applicationStatus = "not_applied";
+  let sellerProfile = null;
   try {
     const doc = uid ? await db.collection("foodMerchants").doc(uid).get() : null;
     if (doc && doc.exists) {
       const data = doc.data() || {};
       applicationStatus = String(data.status || "pending");
       merchant = data.status === "approved" && data.isActive !== false;
+      sellerProfile = {
+        businessName: String(data.businessName || data.restaurantName || ""),
+        businessCategory: String(data.businessCategory || "food"),
+        sellerType: String(data.sellerType || "business"),
+        storeName: String(data.storeName || data.businessName || data.restaurantName || ""),
+        description: String(data.description || ""),
+        address: String(data.address || ""),
+        phone: String(data.phone || ""),
+      };
     } else {
       const legacyUid = String(process.env.FOOD_MERCHANT_UID || "").trim();
       merchant = Boolean(uid && legacyUid && uid === legacyUid);
-      if (merchant) applicationStatus = "approved";
+      if (merchant) {
+        applicationStatus = "approved";
+        sellerProfile = { businessName: "GiftPay Food", businessCategory: "food", sellerType: "business", storeName: "GiftPay Food" };
+      }
     }
   } catch (err) {
     console.error("Food merchant access lookup error:", err.message || err);
-    return fail(res, 500, "Unable to check merchant access");
+    return fail(res, 500, "Unable to check seller access");
   }
-  return res.json({ status: true, hasAccess: merchant, isMerchant: merchant, applicationStatus });
+  const isFoodMerchant = merchant && (!sellerProfile || sellerProfile.businessCategory === "food");
+  return res.json({
+    status: true, hasAccess: merchant, isSeller: merchant, isMerchant: isFoodMerchant,
+    applicationStatus, sellerProfile,
+  });
 }
 
 function safeOrderId(uid, idempotencyKey) {
@@ -116,7 +135,8 @@ async function getMenu(req, res) {
         const merchant = merchantSnap.exists ? merchantSnap.data() || {} : {};
         const settings = settingsSnap.exists ? settingsSnap.data() || {} : {};
         const legacyOwner = String(process.env.FOOD_MERCHANT_UID || "").trim() === uid;
-        const approved = (merchant.status === "approved" && merchant.isActive !== false) || legacyOwner;
+        const approved = ((merchant.status === "approved" && merchant.isActive !== false) &&
+          (!merchant.businessCategory || merchant.businessCategory === "food")) || legacyOwner;
         merchantProfiles.set(uid, approved ? {
           restaurantName: String(settings.restaurantName || merchant.restaurantName || merchant.businessName || "GiftPay Food restaurant"),
           restaurantLogoUrl: String(settings.logoUrl || merchant.logoUrl || ""),
@@ -810,12 +830,10 @@ async function confirmDelivery(req, res) {
       if (!merchantUid) {
         const error = new Error("MERCHANT_UID_MISSING"); error.code = "MERCHANT_UID_MISSING"; throw error;
       }
-      const merchantUserDoc = await tx.get(db.collection("users").doc(merchantUid));
-      const settlementPreference = String(merchantUserDoc.data()?.foodSettlementPreference || "giftpay_wallet").trim().toLowerCase();
-      if (!["giftpay_wallet", "bank_account"].includes(settlementPreference)) {
-        const error = new Error("INVALID_SETTLEMENT_PREFERENCE"); error.code = "INVALID_SETTLEMENT_PREFERENCE"; throw error;
-      }
-      const payoutProvider = settlementPreference === "bank_account" ? "flutterwave" : "giftpay_wallet";
+      // All food and marketplace merchant earnings settle to the GiftPay wallet.
+      // Bank withdrawals are handled by GiftPay single/bulk transfer features.
+      const settlementPreference = "giftpay_wallet";
+      const payoutProvider = "giftpay_wallet";
       const subtotal = money(order.subtotal);
       const deliveryFee = money(order.deliveryFee ?? 0);
       const total = money(order.total);
@@ -885,9 +903,8 @@ async function confirmDelivery(req, res) {
         statusHistory: [...history, { status: "delivered", at: nowIso, actorUid: uid }],
       };
 
-      // IMPORTANT: do not credit the merchant's GiftPay wallet here.
-      // The selected settlement provider sends funds to the merchant destination;
-      // this controller must never credit the merchant wallet itself.
+      // The existing payout service credits the merchant GiftPay wallet once
+      // the order and payable records have committed.
       tx.update(customerWalletRef, { transactions: updatedCustomerTransactions, updatedAt: now });
       tx.update(orderRef, updatedOrder);
       tx.set(payableRef, {
@@ -1045,13 +1062,9 @@ async function updateRestaurantSettings(req, res) {
     xUrl: 2048,
   };
   const update = {};
-  let settlementPreference;
-  if (body.foodSettlementPreference !== undefined) {
-    settlementPreference = String(body.foodSettlementPreference || "").trim().toLowerCase();
-    if (!["giftpay_wallet", "bank_account"].includes(settlementPreference)) {
-      return fail(res, 400, "Choose GiftPay account or bank account for food settlement");
-    }
-  }
+  // Legacy clients may still send foodSettlementPreference. Settlement is now
+  // wallet-only; ignore that field and keep the canonical preference on wallet.
+  const settlementPreference = "giftpay_wallet";
 
   for (const [field, maxLength] of Object.entries(allowedTextFields)) {
     if (body[field] === undefined) continue;
@@ -1124,13 +1137,6 @@ async function updateRestaurantSettings(req, res) {
   try {
     const uid = uidOf(req);
     const ref = db.collection(RESTAURANT_SETTINGS_COLLECTION).doc(uid);
-    if (settlementPreference === "bank_account" && update.payoutAccountVerified !== true) {
-      const currentSettings = await ref.get();
-      const current = currentSettings.exists ? currentSettings.data() || {} : {};
-      if (current.payoutAccountVerified !== true || !current.payoutBankCode || !/^\d{10}$/.test(String(current.payoutAccountNumber || ""))) {
-        return fail(res, 400, "Add and verify your bank account before selecting bank settlement");
-      }
-    }
     const batch = db.batch();
     if (Object.keys(update).length) {
       batch.set(ref, {
@@ -1139,12 +1145,10 @@ async function updateRestaurantSettings(req, res) {
         updatedBy: uid,
       }, { merge: true });
     }
-    if (settlementPreference) {
-      batch.set(db.collection("users").doc(uid), {
-        foodSettlementPreference: settlementPreference,
-        foodSettlementPreferenceUpdatedAt: FieldValue.serverTimestamp(),
-      }, { merge: true });
-    }
+    batch.set(db.collection("users").doc(uid), {
+      foodSettlementPreference: "giftpay_wallet",
+      foodSettlementPreferenceUpdatedAt: FieldValue.serverTimestamp(),
+    }, { merge: true });
     await batch.commit();
     const [saved, userSaved] = await Promise.all([ref.get(), db.collection("users").doc(uid).get()]);
     return res.json({ status: true, message: "Restaurant settings saved", settings: {
