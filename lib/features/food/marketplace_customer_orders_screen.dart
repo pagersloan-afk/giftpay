@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:firebase_auth/firebase_auth.dart';
@@ -23,6 +24,9 @@ class _MarketplaceCustomerOrdersScreenState
   bool _loading = true;
   String? _error;
   List<Map<String, dynamic>> _orders = [];
+  List<Map<String, dynamic>> _checkouts = [];
+  Timer? _statusRefreshTimer;
+  bool _fetching = false;
 
   Uri _uri(String path) => Uri.parse(ApiConfig.api(path));
 
@@ -43,10 +47,19 @@ class _MarketplaceCustomerOrdersScreenState
   void initState() {
     super.initState();
     _load();
+    _statusRefreshTimer = Timer.periodic(const Duration(seconds: 20), (_) => _load(silent: true));
   }
 
-  Future<void> _load() async {
-    if (mounted) {
+  @override
+  void dispose() {
+    _statusRefreshTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _load({bool silent = false}) async {
+    if (_fetching) return;
+    _fetching = true;
+    if (mounted && !silent) {
       setState(() {
         _loading = true;
         _error = null;
@@ -75,13 +88,14 @@ class _MarketplaceCustomerOrdersScreenState
       }
 
       final rows = body['orders'];
+      final checkoutRows = body['checkouts'];
       if (mounted) {
         setState(() {
           _orders = rows is List
-              ? rows
-                    .whereType<Map>()
-                    .map((e) => Map<String, dynamic>.from(e))
-                    .toList()
+              ? rows.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()
+              : [];
+          _checkouts = checkoutRows is List
+              ? checkoutRows.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()
               : [];
         });
       }
@@ -92,7 +106,8 @@ class _MarketplaceCustomerOrdersScreenState
         });
       }
     } finally {
-      if (mounted) {
+      _fetching = false;
+      if (mounted && !silent) {
         setState(() {
           _loading = false;
         });
@@ -101,6 +116,45 @@ class _MarketplaceCustomerOrdersScreenState
   }
 
   Future<void> _confirmDelivery(String orderId) async {
+    final codeController = TextEditingController();
+    final code = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Confirm order delivery'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('Enter the six-digit code shown in your order receipt. Only confirm after you have received the order.'),
+            const SizedBox(height: 14),
+            TextField(
+              controller: codeController,
+              autofocus: true,
+              keyboardType: TextInputType.number,
+              maxLength: 6,
+              decoration: const InputDecoration(
+                labelText: 'Six-digit delivery code',
+                counterText: '',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () {
+              final value = codeController.text.trim();
+              if (RegExp(r'^\d{6}$').hasMatch(value)) Navigator.pop(dialogContext, value);
+            },
+            child: const Text('Confirm receipt'),
+          ),
+        ],
+      ),
+    );
+    codeController.dispose();
+    if (code == null) return;
+
     try {
       final response = await http.post(
         _uri('/api/marketplace/orders/$orderId/confirm-delivery'),
@@ -108,8 +162,8 @@ class _MarketplaceCustomerOrdersScreenState
           'Authorization': 'Bearer ${await _token()}',
           'Content-Type': 'application/json',
         },
+        body: jsonEncode({'deliveryCode': code}),
       );
-
       final body = jsonDecode(response.body);
       if (response.statusCode < 200 ||
           response.statusCode >= 300 ||
@@ -121,13 +175,50 @@ class _MarketplaceCustomerOrdersScreenState
               : 'Unable to confirm delivery',
         );
       }
-
       await _load();
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('Delivery confirmed.')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Delivery confirmed. Merchant funds have been released.')),
+        );
       }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))),
+        );
+      }
+    }
+  }
+
+  Future<void> _showDeliveryCode(String orderId) async {
+    try {
+      final response = await http.get(
+        _uri('/api/marketplace/orders/$orderId/delivery-code'),
+        headers: {
+          'Authorization': 'Bearer ${await _token()}',
+          'Accept': 'application/json',
+        },
+      );
+      final body = jsonDecode(response.body);
+      if (response.statusCode < 200 || response.statusCode >= 300 || body is! Map || body['status'] != true) {
+        throw Exception(body is Map ? body['message'] ?? 'Unable to retrieve delivery code' : 'Unable to retrieve delivery code');
+      }
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Your delivery confirmation code'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text('${body['deliveryCode']}', style: const TextStyle(fontSize: 30, fontWeight: FontWeight.w900, letterSpacing: 6)),
+              const SizedBox(height: 8),
+              const Text('Share this code with the merchant only after your order arrives.'),
+            ],
+          ),
+          actions: [TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Close'))],
+        ),
+      );
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -145,6 +236,7 @@ class _MarketplaceCustomerOrdersScreenState
 
   int _step(String status) =>
       const {
+        'pending': 0,
         'placed': 0,
         'processing': 1,
         'ready_for_pickup': 2,
@@ -176,7 +268,7 @@ class _MarketplaceCustomerOrdersScreenState
                   style: const TextStyle(color: Colors.white),
                 ),
               )
-            : _orders.isEmpty
+            : _orders.isEmpty && _checkouts.isEmpty
             ? const Center(
                 child: Text(
                   'Your marketplace orders will appear here.',
@@ -187,10 +279,42 @@ class _MarketplaceCustomerOrdersScreenState
                 onRefresh: _load,
                 child: ListView.builder(
                   padding: const EdgeInsets.all(14),
-                  itemCount: _orders.length,
+                  itemCount: _checkouts.length + _orders.length,
                   itemBuilder: (context, index) {
-                    final order = _orders[index];
-                    final status = '${order['status'] ?? 'placed'}';
+                    if (index < _checkouts.length) {
+                      final checkout = _checkouts[index];
+                      final checkoutId = '${checkout['id'] ?? ''}';
+                      final checkoutItems = checkout['items'] is List ? checkout['items'] as List : const [];
+                      final checkoutStatus = _label('${checkout['status'] ?? 'placed'}');
+                      final checkoutPayment = _label('${checkout['paymentStatus'] ?? 'reserved'}');
+                      return Card(
+                        color: const Color(0xFF14243A),
+                        margin: const EdgeInsets.only(bottom: 14),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16), side: const BorderSide(color: _cyan, width: .7)),
+                        child: Padding(
+                          padding: const EdgeInsets.all(15),
+                          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                            Row(children: [const Expanded(child: Text('CUSTOMER RECEIPT', style: TextStyle(color: _cyan, fontWeight: FontWeight.w900, letterSpacing: 1))), Text('₦${checkout['total'] ?? 0}', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w900, fontSize: 17))]),
+                            const SizedBox(height: 6),
+                            Text('Checkout ${checkoutId.length > 12 ? checkoutId.substring(0, 12) : checkoutId}', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800)),
+                            const SizedBox(height: 4),
+                            Text('Overall status: $checkoutStatus • Payment: $checkoutPayment', style: const TextStyle(color: _muted, fontSize: 12)),
+                            const Divider(color: Colors.white24, height: 20),
+                            Text('Subtotal: ₦${checkout['subtotal'] ?? 0}', style: const TextStyle(color: _muted, fontSize: 12)),
+                            Text('Delivery: ₦${checkout['deliveryFee'] ?? 0}', style: const TextStyle(color: _muted, fontSize: 12)),
+                            const SizedBox(height: 8),
+                            for (final raw in checkoutItems.whereType<Map>())
+                              Padding(padding: const EdgeInsets.only(bottom: 6), child: Row(children: [Expanded(child: Text('${raw['quantity'] ?? 1} × ${raw['name'] ?? 'Item'}', style: const TextStyle(color: Colors.white70))), Text('₦${raw['lineTotal'] ?? 0}', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700))])),
+                            const SizedBox(height: 6),
+                            Text('${checkout['sellerCount'] ?? 0} seller fulfilment order(s) • Reserved payment is released only after delivery confirmation.', style: const TextStyle(color: _muted, fontSize: 11)),
+                          ]),
+                        ),
+                      );
+                    }
+                    final order = _orders[index - _checkouts.length];
+                    final status = '${order['status'] ?? 'pending'}';
+                    final paymentStatus =
+                        (order['paymentStatus'] ?? 'unknown').toString();
                     final items = order['items'] is List
                         ? order['items'] as List
                         : const [];
@@ -245,6 +369,13 @@ class _MarketplaceCustomerOrdersScreenState
                                 color: _muted,
                                 fontSize: 12,
                               ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              paymentStatus == 'reserved'
+                                  ? 'Payment: funds reserved in your GiftPay wallet'
+                                  : 'Payment: ${_label(paymentStatus)}',
+                              style: const TextStyle(color: _muted, fontSize: 11),
                             ),
                             const SizedBox(height: 12),
                             Row(
@@ -326,21 +457,28 @@ class _MarketplaceCustomerOrdersScreenState
                                     ),
                                   ),
                             ],
-                            if (status == 'delivered_pending_confirmation')
+                            if (!['delivered', 'cancelled'].contains(status) && paymentStatus == 'reserved') ...[
                               Padding(
                                 padding: const EdgeInsets.only(top: 10),
                                 child: SizedBox(
                                   width: double.infinity,
+                                  child: OutlinedButton.icon(
+                                    onPressed: orderId.isEmpty ? null : () => _showDeliveryCode(orderId),
+                                    icon: const Icon(Icons.password),
+                                    label: const Text('View delivery confirmation code'),
+                                  ),
+                                ),
+                              ),
+                            ],
+                            if (status == 'delivered_pending_confirmation')
+                              Padding(
+                                padding: const EdgeInsets.only(top: 8),
+                                child: SizedBox(
+                                  width: double.infinity,
                                   child: FilledButton.icon(
-                                    onPressed: orderId.isEmpty
-                                        ? null
-                                        : () => _confirmDelivery(orderId),
-                                    icon: const Icon(
-                                      Icons.check_circle_outline,
-                                    ),
-                                    label: const Text(
-                                      'Confirm I received this order',
-                                    ),
+                                    onPressed: orderId.isEmpty ? null : () => _confirmDelivery(orderId),
+                                    icon: const Icon(Icons.check_circle_outline),
+                                    label: const Text('Confirm I received this order'),
                                   ),
                                 ),
                               ),

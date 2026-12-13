@@ -17,7 +17,6 @@ import 'package:utilityhub/features/aviation/aviation_results.dart';
 import 'package:utilityhub/features/aviation/aviation_search.dart';
 import 'package:utilityhub/features/aviation/aviation_ticket_view.dart';
 import 'package:utilityhub/features/food/food_merchant_screen.dart';
-import 'package:utilityhub/features/food/food_ordering_screen.dart';
 import 'package:utilityhub/features/food/marketplace_screen.dart';
 import 'package:utilityhub/features/food/marketplace_seller_screen.dart';
 
@@ -144,7 +143,8 @@ final Map<String, WidgetBuilder> appRoutes = {
   '/electricity': (_) => wrap(const ElectricityScreen()),
 
   // Food-orders
-  '/food': (_) => wrap(const FoodOrderingScreen()),
+  // Backward compatibility: old Food deep links now open the Marketplace.
+  '/food': (_) => wrap(const MarketplaceScreen()),
   '/food/merchant': (_) => wrap(const FoodMerchantScreen()),
   '/marketplace': (_) => wrap(const MarketplaceScreen()),
   '/marketplace/seller': (_) => wrap(const MarketplaceSellerScreen()),

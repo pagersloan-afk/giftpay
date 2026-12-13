@@ -210,21 +210,24 @@ class _FoodItemChatScreenState extends State<FoodItemChatScreen> {
 
   Future<void> _ensureConversation() async {
     final user = _user;
-    if (user == null) throw Exception('Please sign in to message the restaurant.');
-    if (widget.merchantUid.trim().isEmpty) throw Exception('Restaurant chat is not configured.');
+    if (user == null) throw Exception('Please sign in to message this seller.');
+    if (widget.merchantUid.trim().isEmpty) throw Exception('Seller chat is not configured.');
     final ref = FirebaseFirestore.instance.collection('foodChats').doc('${user.uid}_$_itemId');
     final snap = await ref.get();
     if (snap.exists) {
       final existing = snap.data() ?? <String, dynamic>{};
       if (existing['customerUid'] != user.uid) throw Exception('This conversation is not available to your account.');
       // Keep metadata current without overwriting messages or unread counters.
-      await ref.set({'merchantName': widget.merchantName, 'merchantLogoUrl': widget.merchantLogoUrl, 'restaurantName': widget.merchantName, 'itemName': '${widget.item['name'] ?? 'Food item'}', 'itemImageUrl': '${widget.item['imageUrl'] ?? ''}'}, SetOptions(merge: true));
+      await ref.set({'merchantName': widget.merchantName, 'merchantLogoUrl': widget.merchantLogoUrl, 'restaurantName': widget.merchantName, 'itemName': '${widget.item['name'] ?? 'Food item'}', 'itemImageUrl': '${widget.item['imageUrl'] ?? ''}', 'storefrontId': '${widget.item['storefrontId'] ?? ''}', 'category': '${widget.item['category'] ?? 'food'}', 'storeName': widget.merchantName}, SetOptions(merge: true));
       return;
     }
     await ref.set({
       'customerUid': user.uid,
       'customerName': user.displayName ?? user.email ?? 'Customer',
       'merchantUid': widget.merchantUid,
+      'storefrontId': '${widget.item['storefrontId'] ?? ''}',
+      'category': '${widget.item['category'] ?? 'food'}',
+      'storeName': widget.merchantName,
       'merchantName': widget.merchantName,
       'restaurantName': widget.merchantName,
       'merchantLogoUrl': widget.merchantLogoUrl,

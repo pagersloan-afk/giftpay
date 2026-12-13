@@ -93,18 +93,29 @@ extension _FoodOrderingApiSection on _FoodOrderingScreenState {
       _ordersError = null;
     });
     try {
-      final response = await http.get(
-        _uri('/api/food/orders'),
-        headers: await _headers(),
-      );
-      final raw = _decode(response)['orders'];
-      if (raw is! List) throw Exception('Order response has no orders list.');
+      final headers = await _headers();
+      final responses = await Future.wait([
+        http.get(_uri('/api/food/orders'), headers: headers),
+        http.get(_uri('/api/marketplace/orders'), headers: headers),
+      ]);
+      final legacyRaw = _decode(responses[0])['orders'];
+      final marketplaceRaw = _decode(responses[1])['orders'];
+      if (legacyRaw is! List || marketplaceRaw is! List) {
+        throw Exception('Order history response is incomplete.');
+      }
+      final combined = <Map<String, dynamic>>[
+        ...marketplaceRaw.whereType<Map>().where((e) => '${e['category'] ?? ''}' == 'food' || (e['items'] is List && (e['items'] as List).any((item) => item is Map && item['source'] == 'food'))).map((e) => {...Map<String, dynamic>.from(e), '_marketplaceOrder': true}),
+        ...legacyRaw.whereType<Map>().map((e) => {...Map<String, dynamic>.from(e), '_legacyFoodOrder': true}),
+      ];
+      int stamp(dynamic value) {
+        if (value is num) return value.toInt();
+        if (value is Map && value['_seconds'] is num) return (value['_seconds'] as num).toInt() * 1000;
+        return DateTime.tryParse('$value')?.millisecondsSinceEpoch ?? 0;
+      }
+      combined.sort((a, b) => stamp(b['createdAt']).compareTo(stamp(a['createdAt'])));
       if (!mounted) return;
       setState(() {
-        _orders = raw
-            .whereType<Map>()
-            .map((e) => Map<String, dynamic>.from(e))
-            .toList();
+        _orders = combined;
         _loadingOrders = false;
       });
     } catch (e) {

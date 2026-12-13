@@ -20,6 +20,7 @@ import 'package:utilityhub/features/transaction-history/screens/paystack_wallet_
 import 'package:utilityhub/features/betting/betting_receipt_screen.dart';
 import 'package:utilityhub/features/wallet/giftcard_receipt_screen.dart';
 import 'package:utilityhub/features/wallet/flutterwave_transfer_receipt_screen.dart';
+import 'package:utilityhub/features/food/marketplace_customer_orders_screen.dart';
 
 int _timestampMillis(dynamic value) {
   if (value == null) return 0;
@@ -899,8 +900,14 @@ class HistoryTile extends StatelessWidget {
   // ============================================================
 
   Future<void> _openReceipt(BuildContext context) async {
-    if (transaction["category"]?.toString() == "food_order" ||
-        transaction["type"]?.toString() == "food_order") {
+    final category = (transaction["category"] ?? transaction["type"] ?? '').toString().toLowerCase();
+    if (category == "marketplace_order") {
+      await Navigator.of(context).push(MaterialPageRoute<void>(
+        builder: (_) => const MarketplaceCustomerOrdersScreen(),
+      ));
+      return;
+    }
+    if (category == "food_order" || transaction["type"]?.toString() == "food_order") {
       await _showFoodOrderReceipt(context);
       return;
     }

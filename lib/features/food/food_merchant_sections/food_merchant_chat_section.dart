@@ -94,7 +94,15 @@ extension _FoodMerchantChatSection on _FoodMerchantScreenState {
           );
         }
 
-        final chats = snapshot.data?.docs.toList() ?? [];
+        final activeStorefrontId = FoodMerchantAccess.storefrontId.trim();
+        final chats = (snapshot.data?.docs ?? []).where((doc) {
+          final data = doc.data();
+          final chatStorefrontId = '${data['storefrontId'] ?? ''}'.trim();
+          // Older restaurant conversations predate storefront IDs; keep them
+          // visible in the Food dashboard, but never mix newer storefront chats.
+          if (chatStorefrontId.isEmpty) return true;
+          return activeStorefrontId.isEmpty || chatStorefrontId == activeStorefrontId;
+        }).toList();
         debugPrint(
           '[GiftPay Food messages] chat query succeeded; documents=${chats.length}',
         );
@@ -115,7 +123,7 @@ extension _FoodMerchantChatSection on _FoodMerchantScreenState {
           return _emptyState(
             Icons.forum_outlined,
             'No customer messages yet',
-            'Messages sent from the customer food-item screen will appear here.',
+            'Questions and messages about your restaurant listings will appear here.',
             'Refresh',
             () => setState(() {}),
           );

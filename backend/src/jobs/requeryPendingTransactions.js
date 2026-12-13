@@ -1,110 +1,67 @@
-// backend/src/jobs/requeryPendingTransactions.js
-const axios = require("axios");
+// Reconcile ClubKonnect airtime and electricity using the SAME status
+// classifier and idempotent wallet finalizer as the interactive endpoints.
 const admin = require("firebase-admin");
 const cron = require("node-cron");
+const bills = require("../controllers/clubkonnectBills.controller");
 
 async function requeryPendingTransactions() {
-  try {
-    const db = admin.firestore();
+  const db = admin.firestore();
+  const snap = await db.collectionGroup("transactions")
+    .where("status", "==", "pending")
+    .get();
 
-    // 🔎 Find all pending electricity transactions
-    const pendingSnap = await db.collectionGroup("transactions")
-      .where("type", "==", "electricity")
-      .where("status", "==", "pending")
-      .get();
+  if (snap.empty) {
+    console.log("[CK RECONCILIATION] No pending ClubKonnect transactions.");
+    return;
+  }
 
-    if (pendingSnap.empty) {
-      console.log("✅ No pending electricity transactions found.");
-      return;
-    }
+  for (const doc of snap.docs) {
+    try {
+      const txn = doc.data() || {};
+      if (String(txn.provider || "").toLowerCase() !== "clubkonnect") continue;
+      // users/{uid}/transactions/{reference}
+      const userId = doc.ref.parent.parent?.id;
+      const reference = txn.reference || txn.id || doc.id;
+      const category = String(txn.type || "").toLowerCase();
+      if (!userId || !reference || !["electricity", "airtime", "data"].includes(category)) continue;
 
-    console.log(`🔄 Found ${pendingSnap.size} pending transactions.`);
+      const description = category === "electricity"
+        ? `Electricity Purchase (${txn.meterNumber || ""})`
+        : `${category[0].toUpperCase()}${category.slice(1)} Purchase (${txn.phone || ""})`;
 
-    for (const doc of pendingSnap.docs) {
-      const txnData = doc.data();
-      const { id: requestId, userId } = txnData;
+      const result = await bills.processQuery({
+        userId,
+        reference,
+        orderId: txn.providerReference || txn.orderId || null,
+        category,
+        description,
+      });
 
-      if (!requestId || !userId) continue;
-
-      const USER_ID = process.env.CLUBKONNECT_USERID;
-      const API_KEY = process.env.CLUBKONNECT_APIKEY;
-
-      const url =
-        `https://www.nellobytesystems.com/APIQueryV1.asp` +
-        `?UserID=${encodeURIComponent(USER_ID)}` +
-        `&APIKey=${encodeURIComponent(API_KEY)}` +
-        `&RequestID=${encodeURIComponent(requestId)}`;
-
-      console.log("🔄 Requerying:", url);
-
-      try {
-        const axiosResponse = await axios.get(url);
-        const raw = axiosResponse.data;
-
-        const token = raw.metertoken || raw.Token || raw.token || "";
-        const status = (raw.status || raw.statuscode || "").toString().toUpperCase();
-
-        const txnRef = db
-          .collection("users")
-          .doc(userId)
-          .collection("transactions")
-          .doc(requestId);
-
-        const walletRef = db.collection("wallets").doc(userId);
-        const walletDoc = await walletRef.get();
-        const walletData = walletDoc.exists ? walletDoc.data() : {};
-
-        // ✅ Case 1: Token finally available
-        if (token && token.trim() !== "") {
-          await txnRef.update({
-            status: "success",
-            token,
-            raw,
-          });
-          console.log(`✅ Token saved for ${requestId}`);
-          continue;
-        }
-
-        // ✅ Case 2: Explicit failure → refund
-        if (status.includes("FAILED") || status.includes("ERROR")) {
-          const refundAmount = txnData?.totalDebited || txnData?.amount || 0;
-
-          await walletRef.update({
-            balance: (walletData.balance || 0) + refundAmount,
-            transactions: admin.firestore.FieldValue.arrayUnion({
-              id: `${requestId}_refund`,
-              type: "credit",
-              title: `Refund: Electricity Purchase Failed (${txnData.meterNumber})`,
-              amount: refundAmount,
-              timestamp: Date.now(),
-              status: "refunded",
-            }),
-          });
-
-          await txnRef.update({
-            status: "refunded",
-            raw,
-          });
-
-          console.log(`💸 Refund issued for ${requestId}`);
-          continue;
-        }
-
-        // ✅ Case 3: Still pending
-        console.log(`⏳ Transaction still pending: ${requestId}`);
-      } catch (err) {
-        console.error(`❌ Error requerying ${requestId}:`, err.message);
+      // After the provider's documented retry window, stop describing the
+      // transaction as actively processing. Keep it pending for support review;
+      // never refund an unresolved provider state.
+      const createdAt = Number(txn.timestamp || txn.createdAt || 0);
+      const ageMs = createdAt ? Date.now() - createdAt : 0;
+      if (result.status === "PENDING" && ageMs >= 60 * 60 * 1000) {
+        await doc.ref.set({
+          resolutionStatus: "provider_review",
+          customerMessage: "Your transaction is awaiting ClubKonnect confirmation. GiftPay is tracking it and will update your wallet when the provider confirms the outcome.",
+          lastReconciledAt: Date.now(),
+          lastProviderResponse: result.raw || null,
+        }, { merge: true });
+      } else if (result.status === "PENDING") {
+        await doc.ref.set({
+          lastReconciledAt: Date.now(),
+          lastProviderResponse: result.raw || null,
+        }, { merge: true });
       }
+    } catch (err) {
+      console.error("[CK RECONCILIATION]", doc.id, err.message || err);
     }
-  } catch (err) {
-    console.error("❌ Error in requeryPendingTransactions job:", err.message);
   }
 }
 
-// Schedule job every 10 minutes
-cron.schedule("*/10 * * * *", async () => {
-  console.log("🔄 Running electricity requery job...");
-  await requeryPendingTransactions();
-});
+// ClubKonnect documents retrying network-unresponsive orders every 5 minutes.
+cron.schedule("*/5 * * * *", requeryPendingTransactions);
 
 module.exports = { requeryPendingTransactions };

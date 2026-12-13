@@ -40,7 +40,7 @@ class _AdminLayoutState extends State<AdminLayout> {
             _menuItem('Users', Icons.people, 3),
             _menuItem('Transactions', Icons.receipt_long, 4),
             _menuItem('KYC Verification', Icons.verified_user, 5),
-            _menuItem('Food Merchant Applications', Icons.restaurant, 6),
+            _menuItem('Merchant Applications', Icons.storefront, 6),
           ]),
         ),
         Expanded(child: Container(color: Colors.grey.shade100, child: pages[selectedIndex])),

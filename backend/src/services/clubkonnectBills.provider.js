@@ -566,47 +566,46 @@ async function queryTransaction({
 // -------------------------------------------------
 
 function normalizeStatus(raw) {
-  // ClubKonnect may wrap the real vend result in a TXN_HISTORY response.
-  // In that format, transactionstatus is the authoritative transaction state;
-  // the outer status (TXN_HISTORY) only describes the response type.
-  const status = String(
-    raw?.transactionstatus ||
-    raw?.TransactionStatus ||
-    raw?.orderstatus ||
-    raw?.OrderStatus ||
-    raw?.status ||
-    raw?.Status ||
-    ""
-  ).trim().toUpperCase();
-
-  const code = String(
-    raw?.statuscode ||
-    raw?.StatusCode ||
-    ""
-  ).trim();
-
-  if (
-    ["ORDER_COMPLETED", "SUCCESS", "SUCCESSFUL", "COMPLETED"].includes(status) ||
-    code === "200"
-  ) {
-    return "SUCCESS";
-  }
-
-  if (
-    ["ORDER_FAILED", "FAILED", "FAILURE", "DECLINED", "CANCELLED", "REVERSED"].includes(status)
-  ) {
-    return "FAILED";
-  }
-
-  if (
-    ["ORDER_RECEIVED", "ORDER_ONHOLD", "PENDING", "PROCESSING", ""].includes(status) ||
-    code === "100" ||
-    String(raw?.status || raw?.Status || "").trim().toUpperCase() === "TXN_HISTORY"
-  ) {
+  // Some ClubKonnect endpoints return plain-text error strings rather than
+  // a JSON object. A clear rejection means the provider did not vend.
+  if (typeof raw === "string") {
+    const text = raw.trim().toUpperCase();
+    if (/INSUFFICIENT_BALANCE|INSUFFICIENT_APISTOREDEALERAMOUNT|INSUFFICIENT_APISTOREAMOUNT|INVALID_CREDENTIALS|MISSING_CREDENTIALS|INVALID_AMOUNT|INVALID_RECIPIENT|INVALID_MOBILENETWORK|ORDER_CANCELLED|ORDER_REFUNDED|FAILED/.test(text)) return "FAILED";
+    if (/INSUFFICIENT_APIAMOUNT/.test(text)) return "PENDING";
     return "PENDING";
   }
 
-  // Unknown provider states must never trigger an automatic wallet refund.
+  // ClubKonnect business statusCode is authoritative. In particular,
+  // status=ORDER_COMPLETED + statusCode=201 is NOT a successful vend:
+  // it means the downstream network did not respond and CK will retry.
+  const code = String(raw?.statuscode ?? raw?.StatusCode ?? "").trim();
+  const status = String(
+    raw?.transactionstatus || raw?.TransactionStatus ||
+    raw?.orderstatus || raw?.OrderStatus ||
+    raw?.status || raw?.Status || ""
+  ).trim().toUpperCase();
+  const remark = String(
+    raw?.remark || raw?.orderremark || raw?.OrderRemark || ""
+  ).trim().toUpperCase();
+
+  if (code === "200") return "SUCCESS";
+
+  // Confirmed cancelled / refunded states are terminal failures.
+  if (/^(5\d\d)$/.test(code) || code === "602" ||
+      ["ORDER_CANCELLED", "ORDER_REFUNDED", "ORDER_FAILED", "FAILED", "FAILURE", "DECLINED", "CANCELLED", "REVERSED"].includes(status)) {
+    return "FAILED";
+  }
+
+  // Explicit provider-side validation / balance errors are terminal,
+  // except 412: CK documents it as held and periodically retried.
+  if (/^(40[0-9]|41[0-1]|41[3-9]|42\d|43\d|44\d|45\d|46\d|47\d|48\d|49\d)$/.test(code) ||
+      (status === "ORDER_ERROR" && code !== "412")) {
+    return "FAILED";
+  }
+
+  // 100/199/201/299/300/399, 412, 600-699, 799 and 899 are
+  // unresolved/held states. Do not refund or claim success.
+  if (code || status || remark) return "PENDING";
   return "PENDING";
 }
 

@@ -98,7 +98,7 @@ class _AirtimeProcessingScreenState extends State<AirtimeProcessingScreen> {
       // ------------------------------------------------------------
 
       final uri = Uri.parse(
-        ApiConfig.api("/api/monnify/bills/requery"),
+        ApiConfig.api("/api/airtime/requery"),
       ).replace(queryParameters: {"reference": widget.reference});
 
       // ------------------------------------------------------------

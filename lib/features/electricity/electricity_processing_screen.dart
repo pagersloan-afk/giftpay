@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:http/http.dart' as http;
 import 'package:utilityhub/config/api.dart';
 import 'success_screen.dart';
@@ -33,6 +34,7 @@ class _ElectricityProcessingScreenState
   Timer? _timer;
   bool _checking = false;
   int _attempts = 0;
+  bool _reviewMode = false;
 
   @override
   void initState() {
@@ -53,13 +55,13 @@ class _ElectricityProcessingScreenState
     _attempts++;
 
     try {
+      final currentUser = FirebaseAuth.instance.currentUser;
+      if (currentUser == null) return;
+      final idToken = await currentUser.getIdToken();
       final response = await http.post(
         Uri.parse(ApiConfig.api("/api/electricity/requery")),
-        headers: {"Content-Type": "application/json"},
-        body: jsonEncode({
-          "requestId": widget.requestId,
-          "userId": widget.userId,
-        }),
+        headers: {"Content-Type": "application/json", "Authorization": "Bearer $idToken"},
+        body: jsonEncode({"requestId": widget.requestId}),
       );
 
       final data = jsonDecode(response.body);
@@ -141,17 +143,16 @@ class _ElectricityProcessingScreenState
         return;
       }
 
-      if (_attempts == 120 && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              "This purchase is taking longer than usual. We are still checking for your meter token. Please keep this screen open.",
-            ),
-          ),
-        );
+      if (_attempts >= 12 && mounted) {
+        _timer?.cancel();
+        setState(() => _reviewMode = true);
       }
     } catch (_) {
-      // Keep polling. The backend remains the authority for transaction status.
+      // A failed status check is not a failed purchase.
+      if (_attempts >= 12 && mounted) {
+        _timer?.cancel();
+        setState(() => _reviewMode = true);
+      }
     } finally {
       _checking = false;
     }
@@ -167,10 +168,10 @@ class _ElectricityProcessingScreenState
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              const CircularProgressIndicator(),
+              if (!_reviewMode) const CircularProgressIndicator(),
               const SizedBox(height: 24),
-              const Text(
-                "Processing your electricity purchase…",
+              Text(
+                _reviewMode ? "Awaiting ClubKonnect confirmation" : "Processing your electricity purchase…",
                 textAlign: TextAlign.center,
                 style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
               ),
@@ -180,8 +181,10 @@ class _ElectricityProcessingScreenState
                 style: const TextStyle(fontSize: 14),
               ),
               const SizedBox(height: 20),
-              const Text(
-                "Please wait while we confirms your purchase and returns your meter token.",
+              Text(
+                _reviewMode
+                    ? "You can leave this screen. GiftPay will continue reconciling this transaction with ClubKonnect. Your transaction remains available in history, and your wallet will be updated when the provider confirms success or failure."
+                    : "Please wait while we confirm your purchase and retrieve your meter token.",
                 textAlign: TextAlign.center,
               ),
             ],

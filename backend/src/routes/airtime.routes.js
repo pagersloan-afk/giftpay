@@ -13,6 +13,7 @@ router.get("/networks", (req, res) => (useClubKonnect() ? clubkonnect.getAirtime
 router.post("/wallet/pay-airtime", (req, res) => (useClubKonnect() ? clubkonnect.walletPayAirtime(req, res) : monnify.walletPayAirtime(req, res)));
 router.get("/buy", monnify.buyAirtimeController);
 router.get("/query", monnify.queryAirtimeController);
+router.get("/requery", (req, res) => (useClubKonnect() ? clubkonnect.requeryAirtime(req, res) : monnify.queryAirtimeController(req, res)));
 router.get("/cancel", monnify.cancelAirtimeController);
 
 module.exports = router;

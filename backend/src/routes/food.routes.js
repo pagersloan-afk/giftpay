@@ -4,7 +4,7 @@ const multer = require("multer");
 const {
   getMenu, getMerchantAccess, getRestaurantSettings, updateRestaurantSettings, getFoodPayoutBanks,
   listMerchantMenu, uploadMenuImage, createMenuItem, updateMenuItem,
-  placeOrder, listMyOrders, getMyOrder, listMerchantOrders,
+  listMyOrders, getMyOrder, listMerchantOrders,
   updateOrderStatus, confirmDelivery, getDeliveryCode,
 } = require("../controllers/food.controller");
 const { getPublicRestaurantProfile } = require("../controllers/food.public.controller");
@@ -33,7 +33,14 @@ const parseFoodImage = (req, res, next) => {
 router.use(authMiddleware);
 router.get("/menu", getMenu);
 router.get("/restaurant/profile", getPublicRestaurantProfile);
-router.post("/orders", placeOrder);
+// New food purchases must use the shared marketplace checkout so food and
+// non-food items share one wallet reservation and one parent receipt. Keep the
+// GET/status/delivery routes below for existing foodOrders records.
+router.post("/orders", (_req, res) => res.status(410).json({
+  status: false,
+  code: "UNIFIED_CHECKOUT_REQUIRED",
+  message: "Food orders now use GiftPay Marketplace checkout. Add food to your Marketplace cart and complete one secure checkout.",
+}));
 router.get("/orders", listMyOrders);
 router.get("/orders/:orderId", getMyOrder);
 router.get("/orders/:orderId/delivery-code", getDeliveryCode);

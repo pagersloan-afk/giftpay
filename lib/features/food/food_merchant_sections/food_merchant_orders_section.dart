@@ -1,7 +1,16 @@
 part of '../food_merchant_screen.dart';
 
 extension _FoodMerchantOrdersSection on _FoodMerchantScreenState {
-  List<String> _nextStatuses(String status) {
+  List<String> _nextStatuses(String status, {bool marketplace = false}) {
+    if (marketplace) {
+      switch (status) {
+        case 'pending': return ['processing', 'cancelled'];
+        case 'processing': return ['ready_for_pickup', 'shipped', 'cancelled'];
+        case 'ready_for_pickup': return ['shipped', 'cancelled'];
+        case 'shipped': return ['delivered_pending_confirmation'];
+        default: return [];
+      }
+    }
     switch (status) {
       case 'pending':
         return ['confirmed', 'cancelled'];
@@ -47,10 +56,11 @@ extension _FoodMerchantOrdersSection on _FoodMerchantScreenState {
     }
     setState(() => _busyOrderId = id);
     try {
+      final isMarketplace = order['_marketplaceOrder'] == true;
       final response = await http.patch(
-        _uri('/api/food/merchant/orders/$id/status'),
+        _uri(isMarketplace ? '/api/marketplace/seller/orders/$id' : '/api/food/merchant/orders/$id/status'),
         headers: await _headers(),
-        body: jsonEncode({'status': status}),
+        body: jsonEncode({'status': status, if (isMarketplace) 'storefrontId': order['storefrontId'], if (isMarketplace && status == 'shipped') 'deliveryNote': 'Dispatched by restaurant'}),
       );
       _decode(response);
       await _loadOrders();
@@ -155,7 +165,7 @@ extension _FoodMerchantOrdersSection on _FoodMerchantScreenState {
     final status = '${order['status'] ?? 'pending'}';
     final id = '${order['id'] ?? ''}';
     final items = order['items'] is List ? (order['items'] as List) : const [];
-    final next = _nextStatuses(status);
+    final next = _nextStatuses(status, marketplace: order['_marketplaceOrder'] == true);
     final busy = _busyOrderId == id;
     final customer = '${order['phone'] ?? 'No phone supplied'}';
     return Container(
@@ -296,7 +306,7 @@ extension _FoodMerchantOrdersSection on _FoodMerchantScreenState {
             ),
           ],
           const SizedBox(height: 13),
-          if (status == 'out_for_delivery')
+          if (status == 'out_for_delivery' || status == 'shipped' || status == 'delivered_pending_confirmation')
             const Text(
               'Waiting for the customer to confirm delivery with their six-digit code.',
               style: TextStyle(
@@ -304,7 +314,7 @@ extension _FoodMerchantOrdersSection on _FoodMerchantScreenState {
                 fontSize: 12,
               ),
             ),
-          if (status == 'delivered')
+          if (status == 'delivered' || (order['_marketplaceOrder'] == true && order['paymentStatus'] == 'captured'))
             const Text(
               'Delivery confirmed by customer.',
               style: TextStyle(
@@ -383,8 +393,12 @@ extension _FoodMerchantOrdersSection on _FoodMerchantScreenState {
       case 'confirmed':
         return const Color(0xFF2E65B0);
       case 'preparing':
+      case 'processing':
         return const Color(0xFF7B4AB1);
+      case 'ready_for_pickup':
       case 'out_for_delivery':
+      case 'shipped':
+      case 'delivered_pending_confirmation':
         return const Color(0xFF087F8C);
       case 'delivered':
         return const Color(0xFF16784B);

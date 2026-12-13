@@ -40,11 +40,23 @@ function positiveMoney(value) {
 function validHttpsUrl(value) {
   try { return new URL(value).protocol === "https:"; } catch (_) { return false; }
 }
-async function getApprovedSeller(uid) {
+async function getApprovedSeller(uid, storefrontId = "") {
+  const selectedId = clean(storefrontId, 180);
+  if (selectedId && !selectedId.startsWith("legacy_")) {
+    const storeSnap = await db.collection("merchantStorefronts").doc(selectedId).get();
+    if (!storeSnap.exists) return null;
+    const store = storeSnap.data() || {};
+    return store.merchantUid === uid && store.status === "approved" && store.isActive !== false
+      ? { ...store, storefrontId: selectedId, storeName: store.storeName || "GiftPay Store" }
+      : null;
+  }
   const snap = await db.collection(SELLERS).doc(uid).get();
   if (!snap.exists) return null;
   const seller = snap.data() || {};
-  return seller.status === "approved" && seller.isActive !== false ? seller : null;
+  return seller.status === "approved" && seller.isActive !== false ? {
+    ...seller, storefrontId: selectedId || seller.storefrontId || `legacy_${seller.businessCategory || "food"}_${uid}`,
+    category: seller.businessCategory || "food", storeName: seller.storeName || seller.businessName || seller.restaurantName || "GiftPay Food",
+  } : null;
 }
 function normalizeProduct(doc) {
   const data = doc.data() || {};
@@ -85,15 +97,86 @@ async function listPublicProducts(req, res) {
     const search = clean(req.query.search, 100).toLowerCase();
     const limit = Math.min(Math.max(Number(req.query.limit) || 40, 1), 100);
     if (category && !VALID_CATEGORIES.has(category)) return fail(res, 400, "Invalid marketplace category");
-    // Keep the query simple to avoid requiring a composite Firestore index.
-    const snap = await db.collection(PRODUCTS).where("active", "==", true).limit(300).get();
-    let products = snap.docs.map(normalizeProduct).filter((p) => p.status === "published" && p.inStock !== false);
+
+    // Marketplace products and the established Food Merchant menu live in
+    // different Firestore collections and use different image buckets.
+    // Read both sources here so All and Food & Restaurants show the same
+    // approved, active food listings without migrating or duplicating them.
+    const includeFood = !category || category === "food";
+    const [marketSnap, foodSnap] = await Promise.all([
+      db.collection(PRODUCTS).where("active", "==", true).limit(300).get(),
+      includeFood ? db.collection("foodMenu").where("active", "==", true).limit(300).get() : Promise.resolve(null),
+    ]);
+
+    let products = marketSnap.docs.map(normalizeProduct)
+      .filter((p) => p.status === "published" && p.inStock !== false);
     if (category) products = products.filter((p) => p.category === category);
+
+    if (foodSnap) {
+      const foodRows = foodSnap.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
+      const ownerUids = [...new Set(foodRows
+        .map((item) => clean(item.merchantUid || item.createdBy, 180))
+        .filter(Boolean))];
+      const profiles = new Map();
+      await Promise.all(ownerUids.map(async (uid) => {
+        try {
+          const [merchantSnap, settingsSnap] = await Promise.all([
+            db.collection(SELLERS).doc(uid).get(),
+            db.collection("foodRestaurantSettings").doc(uid).get(),
+          ]);
+          const merchant = merchantSnap.exists ? merchantSnap.data() || {} : {};
+          const settings = settingsSnap.exists ? settingsSnap.data() || {} : {};
+          const legacyOwner = clean(process.env.FOOD_MERCHANT_UID, 180) === uid;
+          const approved = (merchant.status === "approved" && merchant.isActive !== false &&
+            (!merchant.businessCategory || merchant.businessCategory === "food")) || legacyOwner;
+          profiles.set(uid, approved ? {
+            storeName: clean(settings.restaurantName || merchant.restaurantName || merchant.businessName || "GiftPay Food restaurant", 120),
+            restaurantName: clean(settings.restaurantName || merchant.restaurantName || merchant.businessName || "GiftPay Food restaurant", 120),
+            restaurantLogoUrl: clean(settings.logoUrl || merchant.logoUrl, 1000),
+            restaurantDescription: clean(settings.description || merchant.description, 1000),
+            restaurantAcceptingOrders: settings.acceptingOrders !== false && merchant.acceptingOrders !== false,
+          } : null);
+        } catch (error) {
+          console.warn("[MARKETPLACE] Food merchant profile lookup failed:", error.message || error);
+          profiles.set(uid, null);
+        }
+      }));
+
+      const foodProducts = foodRows.map((item) => {
+        const owner = clean(item.merchantUid || item.createdBy, 180);
+        const profile = profiles.get(owner);
+        if (!profile || profile.restaurantAcceptingOrders === false) return null;
+        const imageUrl = clean(item.imageUrl || item.image || "", 2000);
+        return {
+          ...item,
+          // Keep the original foodMenu document ID: the existing Food detail,
+          // chat and ordering endpoints expect this ID and merchantUid.
+          id: item.id,
+          source: "food",
+          isFoodMenuItem: true,
+          foodMenuItemId: item.id,
+          merchantUid: owner,
+          category: "food",
+          categoryName: "Food & Restaurants",
+          subcategory: clean(item.category || "Meals", 80),
+          storeName: profile.storeName,
+          restaurantName: profile.restaurantName,
+          description: clean(item.description, 1000),
+          imageUrl,
+          images: imageUrl ? [imageUrl] : [],
+          price: Number(item.price || 0),
+          inStock: true,
+          status: "published",
+        };
+      }).filter(Boolean);
+      products = products.concat(foodProducts);
+    }
+
     if (search) products = products.filter((p) =>
-      `${p.name || ""} ${p.description || ""} ${p.brand || ""} ${p.categoryName || ""} ${p.attributes?.make || ""} ${p.attributes?.model || ""}`.toLowerCase().includes(search)
+      `${p.name || ""} ${p.description || ""} ${p.brand || ""} ${p.categoryName || ""} ${p.storeName || ""} ${p.attributes?.make || ""} ${p.attributes?.model || ""}`.toLowerCase().includes(search)
     );
     products.sort((a, b) => {
-      const millis = (v) => v && typeof v.toMillis === "function" ? v.toMillis() : 0;
+      const millis = (v) => v && typeof v.toMillis === "function" ? v.toMillis() : Number(v || 0);
       return millis(b.createdAt) - millis(a.createdAt);
     });
     return res.json({ status: true, products: products.slice(0, limit) });
@@ -105,20 +188,27 @@ async function listPublicProducts(req, res) {
 
 async function getPublicStore(req, res) {
   try {
-    const uid = clean(req.params.uid, 180);
-    const seller = await getApprovedSeller(uid);
+    const requestedId = clean(req.params.uid, 180);
+    const storefrontSnap = await db.collection("merchantStorefronts").doc(requestedId).get();
+    const storefront = storefrontSnap.exists ? storefrontSnap.data() || {} : null;
+    const uid = storefront ? clean(storefront.merchantUid, 180) : requestedId;
+    const seller = await getApprovedSeller(uid, storefront ? requestedId : "");
     if (!seller) return fail(res, 404, "Store not found");
-    const storeSnap = await db.collection(STORES).doc(uid).get();
+    const storeSnap = await db.collection(STORES).doc(storefront ? requestedId : uid).get();
     const store = storeSnap.exists ? storeSnap.data() || {} : {};
-    const productsSnap = await db.collection(PRODUCTS).where("merchantUid", "==", uid).limit(150).get();
-    const products = productsSnap.docs.map(normalizeProduct).filter((p) => p.status === "published" && p.active === true && p.inStock !== false);
+    const productsSnap = await db.collection(PRODUCTS).where("merchantUid", "==", uid).limit(300).get();
+    const products = productsSnap.docs.map(normalizeProduct).filter((p) =>
+      p.status === "published" && p.active === true && p.inStock !== false &&
+      (storefront ? (p.storefrontId === requestedId || (!p.storefrontId && p.category === (seller.category || seller.businessCategory))) : (!p.storefrontId || p.storefrontId === seller.storefrontId))
+    );
     return res.json({
       status: true,
       store: {
         merchantUid: uid,
+        storefrontId: storefront ? requestedId : seller.storefrontId,
         storeName: clean(store.storeName || seller.storeName || seller.businessName || seller.restaurantName || "GiftPay Seller", 120),
         description: clean(store.description || seller.description, 1000),
-        category: seller.businessCategory || "food",
+        category: seller.category || seller.businessCategory || "food",
         logoUrl: clean(store.logoUrl, 1000),
         coverUrl: clean(store.coverUrl, 1000),
         address: clean(store.address || seller.address, 300),
@@ -135,10 +225,12 @@ async function getPublicStore(req, res) {
 async function getSellerProducts(req, res) {
   const uid = uidOf(req);
   if (!uid) return fail(res, 401, "Authentication required");
-  if (!(await getApprovedSeller(uid))) return fail(res, 403, "Approved seller access required");
+  const storefrontId = clean(req.query.storefrontId, 180);
+  const seller = await getApprovedSeller(uid, storefrontId);
+  if (!seller) return fail(res, 403, "Approved storefront access required");
   try {
     const snap = await db.collection(PRODUCTS).where("merchantUid", "==", uid).limit(300).get();
-    const products = snap.docs.map(normalizeProduct).sort((a, b) => {
+    const products = snap.docs.map(normalizeProduct).filter((p) => storefrontId ? (p.storefrontId === storefrontId || (!p.storefrontId && p.category === (seller.category || seller.businessCategory))) : (!p.storefrontId || p.storefrontId === seller.storefrontId)).sort((a, b) => {
       const millis = (v) => v && typeof v.toMillis === "function" ? v.toMillis() : 0;
       return millis(b.createdAt) - millis(a.createdAt);
     });
@@ -152,8 +244,9 @@ async function getSellerProducts(req, res) {
 async function saveSellerStore(req, res) {
   const uid = uidOf(req);
   if (!uid) return fail(res, 401, "Authentication required");
-  const seller = await getApprovedSeller(uid);
-  if (!seller) return fail(res, 403, "Approved seller access required");
+  const storefrontId = clean(req.body?.storefrontId, 180);
+  const seller = await getApprovedSeller(uid, storefrontId);
+  if (!seller) return fail(res, 403, "Approved storefront access required");
   const storeName = clean(req.body?.storeName, 120);
   const description = clean(req.body?.description, 1000);
   const address = clean(req.body?.address, 300);
@@ -166,10 +259,12 @@ async function saveSellerStore(req, res) {
   }
   try {
     const now = FieldValue.serverTimestamp();
-    const storeRef = db.collection(STORES).doc(uid);
+    const storeRef = db.collection(STORES).doc(storefrontId || uid);
     const existingStore = await storeRef.get();
     await storeRef.set({
-      merchantUid: uid, storeName, description, address, phone, logoUrl, coverUrl,
+      merchantUid: uid, storefrontId: storefrontId || seller.storefrontId || `legacy_${seller.category || seller.businessCategory || 'food'}_${uid}`,
+      category: seller.category || seller.businessCategory || "food",
+      storeName, description, address, phone, logoUrl, coverUrl,
       updatedAt: now,
       ...(existingStore.exists ? {} : { createdAt: now }),
     }, { merge: true });
@@ -183,8 +278,9 @@ async function saveSellerStore(req, res) {
 async function createProduct(req, res) {
   const uid = uidOf(req);
   if (!uid) return fail(res, 401, "Authentication required");
-  const seller = await getApprovedSeller(uid);
-  if (!seller) return fail(res, 403, "Approved seller access required");
+  const storefrontId = clean(req.body?.storefrontId, 180);
+  const seller = await getApprovedSeller(uid, storefrontId);
+  if (!seller) return fail(res, 403, "Approved storefront access required");
   const name = clean(req.body?.name, 140);
   const description = clean(req.body?.description, 3000);
   const category = clean(req.body?.category, 60);
@@ -196,6 +292,7 @@ async function createProduct(req, res) {
   const stockValue = req.body?.stockQuantity === undefined || req.body?.stockQuantity === null || req.body?.stockQuantity === "" ? null : Number(req.body.stockQuantity);
   if (name.length < 2) return fail(res, 400, "Product name must contain at least 2 characters");
   if (!VALID_CATEGORIES.has(category)) return fail(res, 400, "Select a valid marketplace category");
+  if (category !== (seller.category || seller.businessCategory || "food")) return fail(res, 403, "This category is not approved for the selected storefront");
   if (price === null) return fail(res, 400, "Enter a valid price greater than zero");
   if (!["NGN", "USD", "GBP", "EUR"].includes(currency)) return fail(res, 400, "Unsupported currency");
   if (images.length > MAX_IMAGES || images.some((url) => !validHttpsUrl(url))) return fail(res, 400, "Product images must be valid HTTPS URLs");
@@ -207,7 +304,7 @@ async function createProduct(req, res) {
     const categoryName = CATEGORIES.find((c) => c.id === category)?.name || category;
     const now = FieldValue.serverTimestamp();
     const product = {
-      merchantUid: uid,
+      merchantUid: uid, storefrontId: storefrontId || seller.storefrontId || `legacy_${seller.category || seller.businessCategory || 'food'}_${uid}`,
       storeName: clean(seller.storeName || seller.businessName || seller.restaurantName || "GiftPay Seller", 120),
       name, description, category, categoryName, subcategory,
       brand: clean(attributes.brand || attributes.make || "", 80),
@@ -227,13 +324,15 @@ async function createProduct(req, res) {
 async function updateProduct(req, res) {
   const uid = uidOf(req);
   if (!uid) return fail(res, 401, "Authentication required");
-  if (!(await getApprovedSeller(uid))) return fail(res, 403, "Approved seller access required");
+  const storefrontId = clean(req.body?.storefrontId || req.query.storefrontId, 180);
+  const seller = await getApprovedSeller(uid, storefrontId);
+  if (!seller) return fail(res, 403, "Approved storefront access required");
   const productId = clean(req.params.productId, 180);
   if (!productId) return fail(res, 400, "Product ID is required");
   try {
     const ref = db.collection(PRODUCTS).doc(productId);
     const snap = await ref.get();
-    if (!snap.exists || snap.data()?.merchantUid !== uid) return fail(res, 404, "Product not found");
+    if (!snap.exists || snap.data()?.merchantUid !== uid || (storefrontId && snap.data()?.storefrontId && snap.data()?.storefrontId !== storefrontId)) return fail(res, 404, "Product not found");
     const body = req.body || {};
     const update = { updatedAt: FieldValue.serverTimestamp() };
     if (body.name !== undefined) {
@@ -281,7 +380,9 @@ async function updateProduct(req, res) {
 async function uploadProductImage(req, res) {
   const uid = uidOf(req);
   if (!uid) return fail(res, 401, "Authentication required");
-  if (!(await getApprovedSeller(uid))) return fail(res, 403, "Approved seller access required");
+  const storefrontId = clean(req.body?.storefrontId, 180);
+  const seller = await getApprovedSeller(uid, storefrontId);
+  if (!seller) return fail(res, 403, "Approved storefront access required");
   if (!req.file) return fail(res, 400, "Choose an image to upload");
   const mimeType = String(req.file.mimetype || "").toLowerCase();
   const extByType = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp" };
@@ -293,7 +394,8 @@ async function uploadProductImage(req, res) {
   if (!supabaseUrl || !serviceRoleKey || !bucketName) return fail(res, 503, "Marketplace image storage is not configured");
   try {
     const supabase = createClient(supabaseUrl, serviceRoleKey, { auth: { persistSession: false, autoRefreshToken: false } });
-    const objectPath = `${uid}/${crypto.randomUUID()}.${ext}`;
+    const safeStoreId = (storefrontId || seller.storefrontId || "legacy").replace(/[^A-Za-z0-9_-]/g, "_");
+    const objectPath = `${uid}/${safeStoreId}/${crypto.randomUUID()}.${ext}`;
     const { error } = await supabase.storage.from(bucketName).upload(objectPath, req.file.buffer, {
       contentType: mimeType, cacheControl: "3600", upsert: false,
     });

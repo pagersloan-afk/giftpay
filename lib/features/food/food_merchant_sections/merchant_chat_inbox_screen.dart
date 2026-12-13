@@ -6,7 +6,8 @@ import 'merchant_chat_screen.dart';
 import 'widgets/merchant_chat_tile.dart';
 
 class MerchantChatInboxScreen extends StatelessWidget {
-  const MerchantChatInboxScreen({super.key});
+  final String? storefrontId;
+  const MerchantChatInboxScreen({super.key, this.storefrontId});
 
   static const _bg = Color(0xFF080C14);
   static const _cyan = Color(0xFF4FC3F7);
@@ -52,7 +53,11 @@ class MerchantChatInboxScreen extends StatelessWidget {
                 if (snapshot.connectionState == ConnectionState.waiting) {
                   return const Center(child: CircularProgressIndicator(color: _cyan));
                 }
-                final docs = (snapshot.data?.docs ?? []).toList()
+                final docs = (snapshot.data?.docs ?? []).where((doc) {
+                  final selected = (storefrontId ?? '').trim();
+                  if (selected.isEmpty) return true;
+                  return '${doc.data()['storefrontId'] ?? ''}' == selected;
+                }).toList()
                   ..sort((a, b) {
                     final av = a.data()['lastMessageAt'];
                     final bv = b.data()['lastMessageAt'];
@@ -75,7 +80,7 @@ class MerchantChatInboxScreen extends StatelessWidget {
                             style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w800))),
                         SizedBox(height: 8),
                         Center(child: Text(
-                          'When a customer taps Ask on a food item and sends a message, the conversation will appear here.',
+                          'When a customer asks a question about an item in this storefront, the conversation will appear here.',
                           textAlign: TextAlign.center,
                           style: TextStyle(color: _muted, height: 1.5),
                         )),

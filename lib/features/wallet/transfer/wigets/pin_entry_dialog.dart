@@ -31,11 +31,20 @@ class PinVerificationResult {
 class PinEntryDialog extends StatefulWidget {
   final Future<PinVerificationResult> Function(String pin) onCompleted;
   final VoidCallback onChangeMethod;
+  // Optional labels let non-transfer wallet payments reuse the secure PIN
+  // keypad without showing transfer-specific language.
+  final String processingTitle;
+  final String processingMessage;
+  final String processingFooter;
 
   const PinEntryDialog({
     super.key,
     required this.onCompleted,
     required this.onChangeMethod,
+    this.processingTitle = 'Processing Your Transfer',
+    this.processingMessage =
+        'Please wait while we securely verify your PIN and process your transfer. Do not close the app or try again.',
+    this.processingFooter = 'Secure transaction in progress',
   });
 
   @override
@@ -177,7 +186,9 @@ class _PinEntryDialogState extends State<PinEntryDialog> {
             break;
 
           case PinVerificationStatus.pinNotSet:
-            errorText = result.message ?? "You have not created a transaction PIN yet. Please create one before trying again.";
+            errorText =
+                result.message ??
+                "You have not created a transaction PIN yet. Please create one before trying again.";
             break;
 
           case PinVerificationStatus.authRequired:
@@ -395,8 +406,8 @@ class _PinEntryDialogState extends State<PinEntryDialog> {
                     ),
                   ),
                   const SizedBox(height: 24),
-                  const Text(
-                    'Processing Your Transfer',
+                  Text(
+                    widget.processingTitle,
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       color: Colors.white,
@@ -406,7 +417,7 @@ class _PinEntryDialogState extends State<PinEntryDialog> {
                   ),
                   const SizedBox(height: 9),
                   Text(
-                    'Please wait while we securely verify your PIN and process your transfer. Do not close the app or try again.',
+                    widget.processingMessage,
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       color: Colors.white.withOpacity(0.68),
@@ -425,7 +436,7 @@ class _PinEntryDialogState extends State<PinEntryDialog> {
                       ),
                       const SizedBox(width: 6),
                       Text(
-                        'Secure transaction in progress',
+                        widget.processingFooter,
                         style: TextStyle(
                           color: Colors.white.withOpacity(0.55),
                           fontSize: 11,

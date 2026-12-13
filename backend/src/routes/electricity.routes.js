@@ -1,5 +1,7 @@
 const express = require("express");
 const router = express.Router();
+const authMiddleware = require("../middleware/authMiddleware");
+router.use(authMiddleware);
 const { getDiscosController } = require("../controllers/electricityDiscos.controller.js");
 const { getElectricityProductsController } = require("../controllers/electricityProducts.controller.js");
 const { verifyMeterController } = require("../controllers/electricity.controller.js");

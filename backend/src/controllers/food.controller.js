@@ -2,6 +2,7 @@ const admin = require("firebase-admin");
 const crypto = require("crypto");
 const FeeEngine = require("../../core/fees/fee_engine");
 const { createClient } = require("@supabase/supabase-js");
+const WebSocket = require("ws");
 
 const db = admin.firestore();
 const FieldValue = admin.firestore.FieldValue;
@@ -64,37 +65,67 @@ async function getMerchantAccess(req, res) {
   let merchant = false;
   let applicationStatus = "not_applied";
   let sellerProfile = null;
+  let storefronts = [];
   try {
-    const doc = uid ? await db.collection("foodMerchants").doc(uid).get() : null;
-    if (doc && doc.exists) {
-      const data = doc.data() || {};
-      applicationStatus = String(data.status || "pending");
-      merchant = data.status === "approved" && data.isActive !== false;
-      sellerProfile = {
-        businessName: String(data.businessName || data.restaurantName || ""),
-        businessCategory: String(data.businessCategory || "food"),
-        sellerType: String(data.sellerType || "business"),
-        storeName: String(data.storeName || data.businessName || data.restaurantName || ""),
-        description: String(data.description || ""),
-        address: String(data.address || ""),
-        phone: String(data.phone || ""),
-      };
-    } else {
+    if (uid) {
+      const [accountSnap, storeSnap, legacySnap, applicationSnap] = await Promise.all([
+        db.collection("merchantAccounts").doc(uid).get(),
+        db.collection("merchantStorefronts").where("merchantUid", "==", uid).get(),
+        db.collection("foodMerchants").doc(uid).get(),
+        db.collection("merchantCategoryApplications").where("merchantUid", "==", uid).get(),
+      ]);
+      storefronts = storeSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      const legacy = legacySnap.exists ? legacySnap.data() || {} : null;
+      // Existing single-category merchants remain visible as a virtual storefront
+      // until their record is migrated to merchantStorefronts.
+      if (legacy && !storefronts.some((s) => s.category === String(legacy.businessCategory || "food"))) {
+        const legacyCategory = String(legacy.businessCategory || "food");
+        const legacyCategoryNames = { food: "Food & Restaurants", fashion: "Fashion & Lifestyle", groceries: "Groceries & Supermarket", electronics: "Electronics & Gadgets", health_medical: "Health & Medical", home_living: "Home & Living", beauty: "Beauty & Personal Care", services: "Services & Professionals", automobiles: "Automobiles & Vehicles" };
+        storefronts.push({
+          id: String(legacy.storefrontId || `legacy_${legacyCategory}_${uid}`), merchantUid: uid,
+          category: legacyCategory, categoryName: legacyCategoryNames[legacyCategory] || legacyCategory,
+          storeName: String(legacy.storeName || legacy.businessName || legacy.restaurantName || "GiftPay Store"),
+          status: String(legacy.status || "pending"), isActive: legacy.status === "approved" && legacy.isActive !== false,
+          legacy: true,
+        });
+      }
+      const approvedStores = storefronts.filter((s) => s.status === "approved" && s.isActive !== false);
+      const pendingApps = applicationSnap.docs.map((d) => d.data() || {}).filter((a) => a.status === "pending");
+      merchant = approvedStores.length > 0;
+      applicationStatus = merchant ? "approved" : (pendingApps.length || (legacy && legacy.status === "pending") ? "pending" : "not_applied");
+      const primary = approvedStores[0] || storefronts[0] || null;
+      const account = accountSnap.exists ? accountSnap.data() || {} : {};
+      if (primary) {
+        sellerProfile = {
+          ...account,
+          businessName: String(account.businessName || legacy?.businessName || primary.storeName || ""),
+          businessCategory: String(primary.category || "food"),
+          sellerType: String(account.sellerType || legacy?.sellerType || "business"),
+          storeName: String(primary.storeName || ""),
+          storefrontId: String(primary.id || ""),
+          description: String(primary.description || legacy?.description || ""),
+          address: String(primary.address || account.address || legacy?.address || ""),
+          phone: String(primary.phone || account.phone || legacy?.phone || ""),
+        };
+      }
+    }
+    if (!merchant && uid) {
       const legacyUid = String(process.env.FOOD_MERCHANT_UID || "").trim();
-      merchant = Boolean(uid && legacyUid && uid === legacyUid);
+      merchant = Boolean(legacyUid && uid === legacyUid);
       if (merchant) {
         applicationStatus = "approved";
-        sellerProfile = { businessName: "GiftPay Food", businessCategory: "food", sellerType: "business", storeName: "GiftPay Food" };
+        sellerProfile = { businessName: "GiftPay Food", businessCategory: "food", sellerType: "business", storeName: "GiftPay Food", storefrontId: `legacy_food_${uid}` };
+        storefronts.push({ id: `legacy_food_${uid}`, merchantUid: uid, category: "food", categoryName: "Food & Restaurants", storeName: "GiftPay Food", status: "approved", isActive: true, legacy: true });
       }
     }
   } catch (err) {
-    console.error("Food merchant access lookup error:", err.message || err);
+    console.error("Merchant access lookup error:", err.message || err);
     return fail(res, 500, "Unable to check seller access");
   }
-  const isFoodMerchant = merchant && (!sellerProfile || sellerProfile.businessCategory === "food");
+  const approvedFood = storefronts.some((s) => s.category === "food" && s.status === "approved" && s.isActive !== false);
   return res.json({
-    status: true, hasAccess: merchant, isSeller: merchant, isMerchant: isFoodMerchant,
-    applicationStatus, sellerProfile,
+    status: true, hasAccess: merchant, isSeller: merchant, isMerchant: approvedFood,
+    applicationStatus, sellerProfile, storefronts,
   });
 }
 
@@ -322,6 +353,7 @@ async function uploadMenuImage(req, res) {
   try {
     const supabase = createClient(supabaseUrl, serviceRoleKey, {
       auth: { persistSession: false, autoRefreshToken: false },
+      realtime: { transport: WebSocket },
     });
 
     const objectPath = `${uidOf(req)}/${crypto.randomUUID()}.${ext}`;

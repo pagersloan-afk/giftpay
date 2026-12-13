@@ -54,6 +54,10 @@ class _ReceiptScreenState extends State<ReceiptScreen> {
   bool _refreshing = false;
   bool _exporting = false;
   bool _loadingCustomerDetails = true;
+  String _providerMessage =
+      'Your payment was received. We are checking the electricity provider for confirmation.';
+  String _transactionStatus = 'PROCESSING';
+  String? _statusCheckError;
 
   Timer? _retryTimer;
   Future<void>? _profileFuture;
@@ -208,17 +212,49 @@ class _ReceiptScreenState extends State<ReceiptScreen> {
     _attempts++;
 
     try {
+      final currentUser = FirebaseAuth.instance.currentUser;
+      if (currentUser == null) {
+        if (mounted) {
+          setState(() {
+            _statusCheckError = 'Please sign in again to refresh this receipt.';
+          });
+        }
+        return;
+      }
+      final idToken = await currentUser.getIdToken();
+      if (idToken == null || idToken.isEmpty) {
+        if (mounted) {
+          setState(() {
+            _statusCheckError = 'Your session has expired. Please sign in again.';
+          });
+        }
+        return;
+      }
+
       final response = await http
           .post(
             Uri.parse(ApiConfig.api('/api/electricity/requery')),
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({'requestId': _reference, 'userId': _userId}),
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer $idToken',
+            },
+            body: jsonEncode({'requestId': _reference}),
           )
           .timeout(const Duration(seconds: 20));
 
-      if (response.statusCode >= 200 && response.statusCode < 300) {
-        final decoded = jsonDecode(response.body);
+      final decoded = jsonDecode(response.body);
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        if (mounted) {
+          setState(() {
+            _statusCheckError =
+                (decoded is Map ? decoded['message'] : null)?.toString() ??
+                'Unable to refresh the provider status. Your payment has not been marked as failed.';
+          });
+        }
+        return;
+      }
 
+      if (response.statusCode >= 200 && response.statusCode < 300) {
         if (decoded is Map && decoded['status'] == true && mounted) {
           final raw = decoded['raw'];
 
@@ -247,7 +283,26 @@ class _ReceiptScreenState extends State<ReceiptScreen> {
                   .toString()
                   .trim();
 
+          final providerMessage =
+              (decoded['providerMessage'] ?? decoded['message'] ??
+                      nested['orderremark'] ?? nested['OrderRemark'] ??
+                      nested['message'] ?? nested['Message'] ?? '')
+                  .toString()
+                  .trim();
+          final providerStatus =
+              (decoded['vendStatus'] ?? decoded['transactionStatus'] ??
+                      decoded['providerStatus'] ?? 'PROCESSING')
+                  .toString()
+                  .toUpperCase();
+
           setState(() {
+            _transactionStatus = token.isNotEmpty ? 'SUCCESS' : providerStatus;
+            _providerMessage = providerMessage.isNotEmpty
+                ? providerMessage
+                : (providerStatus == 'PENDING' || providerStatus == 'IN_PROGRESS'
+                    ? 'The request is still awaiting confirmation from the electricity provider.'
+                    : 'We are checking the electricity provider status.');
+            _statusCheckError = null;
             if (token.isNotEmpty) {
               _token = token;
             }
@@ -267,8 +322,14 @@ class _ReceiptScreenState extends State<ReceiptScreen> {
         }
       }
     } catch (_) {
-      // Keep the locally available receipt visible.
-      // Continue retrying while the token is pending.
+      // A status-check failure is not proof that the electricity purchase failed.
+      // Keep the transaction pending and explain that the latest status could not be fetched.
+      if (mounted) {
+        setState(() {
+          _statusCheckError =
+              'We could not refresh the provider status just now. Your payment remains under review; please check again shortly.';
+        });
+      }
     } finally {
       _refreshing = false;
     }
@@ -358,7 +419,7 @@ class _ReceiptScreenState extends State<ReceiptScreen> {
             ),
             _pdfRow('Amount', _formatAmount()),
             _pdfRow('Units', _units.isEmpty ? '—' : '$_units kWh'),
-            _pdfRow('Status', _token.isEmpty ? 'PROCESSING' : 'SUCCESSFUL'),
+            _pdfRow('Status', _token.isNotEmpty ? 'SUCCESSFUL' : _transactionStatus),
             _pdfRow('Date', date),
             pw.SizedBox(height: 20),
             pw.Container(
@@ -380,7 +441,7 @@ class _ReceiptScreenState extends State<ReceiptScreen> {
                   ),
                   pw.SizedBox(height: 8),
                   pw.Text(
-                    _token.isEmpty ? 'Token is still being processed' : _token,
+                    _token.isEmpty ? _providerMessage : _token,
                     style: pw.TextStyle(
                       fontSize: 19,
                       fontWeight: pw.FontWeight.bold,
@@ -577,7 +638,7 @@ class _ReceiptScreenState extends State<ReceiptScreen> {
                         _detail('Date', _formatDate()),
                         _detail(
                           'Status',
-                          _token.isEmpty ? 'PROCESSING' : 'SUCCESSFUL',
+                          _token.isNotEmpty ? 'SUCCESSFUL' : _transactionStatus,
                         ),
                       ],
                     ),
@@ -592,10 +653,60 @@ class _ReceiptScreenState extends State<ReceiptScreen> {
                   ),
                   const SizedBox(height: 10),
                   if (formattedToken.isEmpty)
-                    const Padding(
-                      padding: EdgeInsets.all(12),
-                      child: CircularProgressIndicator(
-                        color: Color(0xFF4FC3F7),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withOpacity(.08),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: Colors.white24),
+                      ),
+                      child: Column(
+                        children: [
+                          Text(
+                            _transactionStatus == 'FAILED'
+                                ? 'TRANSACTION FAILED'
+                                : _transactionStatus == 'SUCCESS'
+                                    ? 'TOKEN NOT YET AVAILABLE'
+                                    : 'AWAITING PROVIDER CONFIRMATION',
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              color: Color(0xFFFFD180),
+                              fontWeight: FontWeight.bold,
+                              letterSpacing: .5,
+                            ),
+                          ),
+                          const SizedBox(height: 9),
+                          Text(
+                            _providerMessage,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              height: 1.45,
+                            ),
+                          ),
+                          if (_statusCheckError != null) ...[
+                            const SizedBox(height: 8),
+                            Text(
+                              _statusCheckError!,
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                color: Colors.white70,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
+                          const SizedBox(height: 10),
+                          const Text(
+                            'Please do not make another payment for this transaction.',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: Colors.white70,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
                       ),
                     )
                   else

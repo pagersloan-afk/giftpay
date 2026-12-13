@@ -244,10 +244,13 @@ exports.walletPayAirtime = async (req, res) => {
 exports.requeryAirtime = async (req, res) => {
   try {
     const reference = String(req.query.reference || req.query.requestId || "").trim();
+    const userId = String(req.user?.uid || "").trim();
+    if (!userId) return res.status(401).json({ status: false, message: "Unauthorized" });
     if (!reference) return res.status(400).json({ status: false, message: "reference is required" });
-    const found = await findWalletTransaction(reference);
-    if (!found) return res.status(404).json({ status: false, message: "Airtime transaction not found" });
-    const result = await processQuery({ userId: found.userId, reference, orderId: found.txn.providerReference, category: "airtime", description: `Airtime Purchase (${found.txn.phone || ""})` });
+    const txSnap = await db.collection("users").doc(userId).collection("transactions").doc(reference).get();
+    if (!txSnap.exists) return res.status(404).json({ status: false, message: "Airtime transaction not found" });
+    const txn = txSnap.data() || {};
+    const result = await processQuery({ userId, reference, orderId: txn.providerReference || txn.orderId, category: "airtime", description: `Airtime Purchase (${txn.phone || ""})` });
     return res.json({ status: true, transactionStatus: result.status, vendStatus: result.status, message: messageOf(result.raw, "Airtime status checked"), raw: result.raw });
   } catch (err) {
     console.error("[CLUBKONNECT AIRTIME REQUERY]", err.message || err);
@@ -349,7 +352,7 @@ exports.verifyMeter = async (req, res) => {
     if (!meterNumber || !disco) return res.status(400).json({ status: false, message: "Meter number and distribution company are required" });
     const raw = await ck.verifyMeter({ disco, meterNumber, meterType });
     const customerName = String(raw?.customer_name || raw?.customerName || "").trim();
-    if (!customerName || customerName.toUpperCase().includes("INVALID")) return res.status(400).json({ status: false, message: "Invalid meter number. Please check the number and meter type.", raw });
+    if (!customerName || ["N/A", "NA", "NULL", "UNKNOWN"].includes(customerName.toUpperCase()) || customerName.toUpperCase().includes("INVALID")) return res.status(503).json({ status: false, message: "Invalid meter number. Please check the number and meter type.", raw });
     return res.json({ status: true, customerName, address: raw?.customer_address || "", meterNumber, billerCode: ck.findDisco(disco).code, productCode: ck.normalizeMeterType(meterType), meterType: ck.normalizeMeterType(meterType), validationReference: null, raw });
   } catch (err) {
     console.error("[CLUBKONNECT METER VERIFY]", err.response?.data || err.message || err);
@@ -358,8 +361,43 @@ exports.verifyMeter = async (req, res) => {
 };
 
 exports.walletPayElectricity = async (req, res) => {
-  const userId = String(req.body?.userId || "").trim();
+  const userId = String(req.user?.uid || "").trim();
   try {
+    if (!userId) return res.status(401).json({ status: false, code: "AUTH_REQUIRED", message: "Please sign in again." });
+
+    // Require and verify the customer's transaction PIN before meter
+    // re-verification, wallet debit, or any ClubKonnect vend request.
+    const transactionPin = String(req.body?.transactionPin || "").trim();
+    if (!/^\d{4}$/.test(transactionPin)) {
+      return res.status(401).json({
+        status: false,
+        code: "PIN_REQUIRED",
+        message: "Enter your 4-digit transaction PIN to authorize this purchase.",
+      });
+    }
+
+    const pinResult = await verifyTransactionPin(userId, transactionPin);
+    if (!pinResult.ok) {
+      const statusCode = pinResult.code === "PIN_LOCKED"
+        ? 423
+        : pinResult.code === "PIN_NOT_SET"
+          ? 409
+          : 401;
+      const messages = {
+        PIN_LOCKED: "Transaction PIN temporarily locked. Try again later.",
+        PIN_NOT_SET: "You have not set a transaction PIN. Please create one before buying electricity.",
+        PIN_INVALID: "Incorrect transaction PIN.",
+        PIN_REQUIRED: "Enter your 4-digit transaction PIN.",
+      };
+      return res.status(statusCode).json({
+        status: false,
+        code: pinResult.code || "PIN_INVALID",
+        message: messages[pinResult.code] || "Transaction PIN verification failed.",
+        attemptsRemaining: pinResult.attemptsRemaining,
+        lockedUntil: pinResult.lockedUntil,
+      });
+    }
+
     const meterNumber = String(req.body?.meterNumber || "").trim();
     const disco = String(req.body?.billerCode || req.body?.discoCode || req.body?.disco || "").trim();
     const meterType = req.body?.meterType || req.body?.productCode;
@@ -368,15 +406,37 @@ exports.walletPayElectricity = async (req, res) => {
     const giftpayCustomerName = String(req.body?.giftpayCustomerName || "").trim();
     const customerAddress = String(req.body?.customerAddress || req.body?.address || "").trim();
     const amount = Math.round(Number(req.body?.amount));
-    if (!userId || !meterNumber || !disco || !Number.isFinite(amount)) return res.status(400).json({ status: false, message: "Missing userId, meterNumber, distribution company or valid amount" });
+    if (!userId) return res.status(401).json({ status: false, message: "Unauthorized" });
+    if (!meterNumber || !disco || !Number.isFinite(amount)) return res.status(400).json({ status: false, message: "Missing meterNumber, distribution company or valid amount" });
     if (amount < 200) return res.status(400).json({ status: false, message: "Minimum electricity purchase is ₦200" });
     const normalizedMeterType = ck.normalizeMeterType(meterType);
+
+    // Never trust meter verification or customerName supplied by Flutter.
+    // Revalidate immediately before debiting the wallet.
+    let verification;
+    try {
+      verification = await ck.verifyMeter({ disco, meterNumber, meterType: normalizedMeterType });
+    } catch (verifyError) {
+      return res.status(503).json({
+        status: false,
+        code: "METER_VERIFICATION_UNAVAILABLE",
+        message: "Electricity meter verification is temporarily unavailable. Your wallet has not been debited. Please try again later."
+      });
+    }
+    const verifiedName = String(verification?.customer_name || verification?.customerName || "").trim();
+    if (!verifiedName || ["N/A", "NA", "NULL", "UNKNOWN"].includes(verifiedName.toUpperCase()) || verifiedName.toUpperCase().includes("INVALID")) {
+      return res.status(422).json({
+        status: false,
+        code: "METER_NOT_VERIFIED",
+        message: "ClubKonnect could not verify this meter. Your wallet has not been debited. Please try again when the provider is available."
+      });
+    }
     const feeResult = FeeEngine.electricity(amount);
     const userPays = Number(feeResult.userPays);
     const fee = Number(feeResult.fee);
     const reference = ck.makeRequestId("ELEC");
-    await createPendingDebit({ userId, reference, title: `Electricity Purchase (${meterNumber})`, amount, fee, totalDebited: userPays, type: "electricity", extra: { meterNumber, disco, meterType: normalizedMeterType, phone, customerName, giftpayCustomerName, customerAddress } });
-    await updateUserTransaction(userId, reference, { type: "electricity", meterNumber, disco, billerCode: disco, meterType: normalizedMeterType, amount, fee, totalDebited: userPays, phone, customerName, giftpayCustomerName, customerAddress, status: "pending", timestamp: Date.now() });
+    await createPendingDebit({ userId, reference, title: `Electricity Purchase (${meterNumber})`, amount, fee, totalDebited: userPays, type: "electricity", extra: { meterNumber, disco, meterType: normalizedMeterType, phone, customerName: verifiedName, giftpayCustomerName, customerAddress: String(verification?.customer_address || customerAddress || "").trim() } });
+    await updateUserTransaction(userId, reference, { type: "electricity", meterNumber, disco, billerCode: disco, meterType: normalizedMeterType, amount, fee, totalDebited: userPays, phone, customerName: verifiedName, giftpayCustomerName, customerAddress: String(verification?.customer_address || customerAddress || "").trim(), status: "pending", timestamp: Date.now() });
     let raw;
     try {
       raw = await ck.vendElectricity({ disco, meterNumber, meterType: normalizedMeterType, amount, phone, requestId: reference });
@@ -408,11 +468,13 @@ exports.walletPayElectricity = async (req, res) => {
 
 exports.requeryElectricity = async (req, res) => {
   try {
-    const userId = String(req.body?.userId || "").trim();
+    const userId = String(req.user?.uid || "").trim();
     const reference = String(req.body?.requestId || req.body?.reference || "").trim();
-    if (!userId || !reference) return res.status(400).json({ status: false, message: "Missing userId or requestId" });
+    if (!userId) return res.status(401).json({ status: false, message: "Unauthorized" });
+    if (!reference) return res.status(400).json({ status: false, message: "Missing requestId" });
     const txSnap = await db.collection("users").doc(userId).collection("transactions").doc(reference).get();
-    const txn = txSnap.exists ? txSnap.data() : {};
+    if (!txSnap.exists) return res.status(404).json({ status: false, message: "Electricity transaction not found" });
+    const txn = txSnap.data() || {};
     const result = await processQuery({ userId, reference, orderId: txn?.providerReference || txn?.orderId, category: "electricity", description: `Electricity Purchase (${txn?.meterNumber || ""})` });
     const raw = result.raw || {};
     return res.json({
@@ -421,7 +483,24 @@ exports.requeryElectricity = async (req, res) => {
       refunded: result.status === "FAILED",
       vendStatus: result.status,
       transactionStatus: result.status,
-      message: result.status === "PENDING" ? "Your electricity purchase is still processing. Waiting for ClubKonnect to return the meter token." : messageOf(raw, "Electricity transaction status checked"),
+      // Preserve ClubKonnect's actual receipt remark (for example:
+      // "The request to the service provider timed out, please try again").
+      // A timeout is an unresolved outcome, not a confirmed failure.
+      providerMessage: messageOf(
+        raw,
+        result.status === "PENDING"
+          ? "The electricity provider has not confirmed this transaction yet."
+          : "Electricity transaction status checked"
+      ),
+      providerStatus: raw?.orderstatus || raw?.OrderStatus ||
+        raw?.transactionstatus || raw?.TransactionStatus ||
+        raw?.status || raw?.Status || raw?.statuscode || raw?.StatusCode || null,
+      message: messageOf(
+        raw,
+        result.status === "PENDING"
+          ? "The electricity provider has not confirmed this transaction yet."
+          : "Electricity transaction status checked"
+      ),
       token: result.token || null,
       units: result.units,
       customerName: txn?.customerName || "",
@@ -435,6 +514,8 @@ exports.requeryElectricity = async (req, res) => {
     return res.status(502).json({ status: false, pending: true, vendStatus: "IN_PROGRESS", message: err.message || "Unable to confirm electricity transaction" });
   }
 };
+
+exports.processQuery = processQuery;
 
 exports.requeryBills = async (req, res) => {
   try {

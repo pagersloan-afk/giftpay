@@ -1,13 +1,23 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:utilityhub/config/api.dart';
 
 class ElectricityService {
   final String baseUrl = ApiConfig.baseUrl;
 
+  Future<Map<String, String>> _headers() async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) throw Exception("Please sign in to continue.");
+    final token = await user.getIdToken();
+    if (token == null || token.isEmpty) throw Exception("Session expired. Please sign in again.");
+    return {"Content-Type": "application/json", "Authorization": "Bearer $token"};
+  }
+
   Future<List<Map<String, dynamic>>> fetchDiscos() async {
     final response = await http.get(
       Uri.parse("$baseUrl/api/electricity/discos"),
+      headers: await _headers(),
     );
     final data = jsonDecode(response.body);
 
@@ -25,6 +35,7 @@ class ElectricityService {
       Uri.parse(
         "$baseUrl/api/electricity/products/${Uri.encodeComponent(billerCode)}",
       ),
+      headers: await _headers(),
     );
     final data = jsonDecode(response.body);
 
@@ -43,7 +54,7 @@ class ElectricityService {
   }) async {
     final response = await http.post(
       Uri.parse("$baseUrl/api/electricity/verify-meter"),
-      headers: {"Content-Type": "application/json"},
+      headers: await _headers(),
       body: jsonEncode({
         "meterNumber": meterNumber,
         "billerCode": billerCode,
@@ -67,9 +78,8 @@ class ElectricityService {
   }) async {
     final response = await http.post(
       Uri.parse("$baseUrl/api/electricity/wallet/pay-electricity"),
-      headers: {"Content-Type": "application/json"},
+      headers: await _headers(),
       body: jsonEncode({
-        "userId": userId,
         "meterNumber": meterNumber,
         "billerCode": billerCode,
         "productCode": productCode,
@@ -90,11 +100,8 @@ class ElectricityService {
   }) async {
     final response = await http.post(
       Uri.parse("$baseUrl/api/electricity/requery"),
-      headers: {"Content-Type": "application/json"},
-      body: jsonEncode({
-        "userId": userId,
-        "requestId": reference,
-      }),
+      headers: await _headers(),
+      body: jsonEncode({"requestId": reference}),
     );
 
     return jsonDecode(response.body);

@@ -1,4 +1,5 @@
 import 'dart:convert';
+
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:utilityhub/core/services/user_services_api.dart';
 import 'services_catalog.dart';
@@ -6,60 +7,96 @@ import 'services_catalog.dart';
 class ServicesManager {
   static const _key = "user_services";
 
-  // Load layout (cloud → local → default)
+  /// Loads a customer's service shortcuts and migrates the retired Food
+  /// shortcut to Marketplace in both local storage and the cloud.
   static Future<List<ServiceItem>> load({required String userId}) async {
     final prefs = await SharedPreferences.getInstance();
 
-    // 1️⃣ Try cloud first
+    // Prefer the server copy, but persist any migration back to both stores.
     final cloud = await UserServicesApi.loadLayout(userId);
     if (cloud != null) {
-      await prefs.setString(_key, jsonEncode(cloud));
-      return _mapTitlesToItems(cloud);
+      final normalized = _normalizeTitles(cloud);
+      if (!_sameTitles(cloud, normalized)) {
+        await _persistTitles(normalized, userId: userId, prefs: prefs);
+      } else {
+        await prefs.setString(_key, jsonEncode(normalized));
+      }
+      return _mapTitlesToItems(normalized);
     }
 
-    // 2️⃣ Try local
+    // Fall back to the device copy and migrate it to the cloud.
     final raw = prefs.getString(_key);
     if (raw != null) {
-      final list = List<String>.from(jsonDecode(raw));
-      return _mapTitlesToItems(list);
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is List) {
+          final localTitles = decoded.map((e) => e.toString()).toList();
+          final normalized = _normalizeTitles(localTitles);
+          if (!_sameTitles(localTitles, normalized)) {
+            await _persistTitles(normalized, userId: userId, prefs: prefs);
+          }
+          return _mapTitlesToItems(normalized);
+        }
+      } catch (_) {
+        // A malformed local preference should not prevent the default layout.
+      }
     }
 
-    // 3️⃣ Default (first 8 services)
-    final defaults = ServicesCatalog.all.take(8).toList();
+    // First-time customers receive seven editable shortcuts plus the fixed More card.
+    final defaults = ServicesCatalog.all.take(7).toList();
     await save(defaults, userId: userId);
     return defaults;
   }
 
-  // Save layout (local + cloud)
+  /// Saves only known, unique service shortcuts (maximum seven).
   static Future<void> save(
     List<ServiceItem> items, {
     required String userId,
   }) async {
+    final titles = _normalizeTitles(items.map((e) => e.title).toList())
+        .take(7)
+        .toList();
     final prefs = await SharedPreferences.getInstance();
-    final titles = items.map((e) => e.title).toList();
+    await _persistTitles(titles, userId: userId, prefs: prefs);
+  }
 
-    // Save locally
+  static List<String> _normalizeTitles(List<String> titles) {
+    final migrated = titles.map((title) {
+      final value = title.trim();
+      if (value.toLowerCase() == 'food') return 'Marketplace';
+      if (value == 'Recharge PINs & e-PINs') return 'Airtime PIN';
+      return value;
+    });
+
+    final allowed = ServicesCatalog.all.map((item) => item.title).toSet();
+    final result = <String>[];
+    for (final title in migrated) {
+      if (allowed.contains(title) && !result.contains(title)) {
+        result.add(title);
+      }
+    }
+    return result;
+  }
+
+  static bool _sameTitles(List<String> a, List<String> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  static Future<void> _persistTitles(
+    List<String> titles, {
+    required String userId,
+    required SharedPreferences prefs,
+  }) async {
     await prefs.setString(_key, jsonEncode(titles));
-
-    // Save to backend
     await UserServicesApi.saveLayout(userId: userId, services: titles);
   }
 
-  // Helper: convert titles → ServiceItem list
   static List<ServiceItem> _mapTitlesToItems(List<String> titles) {
-    // Migrate the retired combined ClubKonnect card to the new, customer-facing
-    // Recharge Card Printing card. Education remains a separate service.
-    final normalizedTitles = titles.map((title) {
-      return title == "Recharge PINs & e-PINs"
-          ? "Airtime PIN"
-          : title;
-    }).toSet().toList();
-
-    return normalizedTitles.map((title) {
-      return ServicesCatalog.all.firstWhere(
-        (s) => s.title == title,
-        orElse: () => ServicesCatalog.all.first,
-      );
-    }).toList();
+    final byTitle = {for (final item in ServicesCatalog.all) item.title: item};
+    return titles.map((title) => byTitle[title]).whereType<ServiceItem>().toList();
   }
 }

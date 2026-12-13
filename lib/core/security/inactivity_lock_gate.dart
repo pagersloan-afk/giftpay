@@ -112,11 +112,13 @@ class _InactivityLockGateState extends State<InactivityLockGate>
       } else {
         final code = (data['code'] ?? '').toString();
         final msg = (data['message'] ?? 'Incorrect transaction PIN.').toString();
+        _pin.clear();
         setState(() => _message = code == 'PIN_LOCKED'
             ? 'PIN verification is temporarily locked. Try again later.'
             : msg);
       }
     } catch (e) {
+      _pin.clear();
       setState(() => _message = e.toString().replaceFirst('Exception: ', ''));
     } finally {
       if (mounted) setState(() => _checking = false);
@@ -171,6 +173,14 @@ class _InactivityLockGateState extends State<InactivityLockGate>
                                 fillColor: const Color(0xFF19232E),
                                 border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none),
                               ),
+                              onChanged: (value) {
+                                // Verify immediately after the fourth digit.
+                                // _unlock() sets _checking synchronously, so the
+                                // retained button cannot trigger a duplicate request.
+                                if (value.length == 4 && !_checking) {
+                                  _unlock();
+                                }
+                              },
                               onSubmitted: (_) => _unlock(),
                             ),
                             if (_message != null) ...[

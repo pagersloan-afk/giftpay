@@ -238,7 +238,7 @@ class _WalletCardState extends State<WalletCard>
                     final category = (tx['category'] ?? tx['type'] ?? '')
                         .toString()
                         .toLowerCase();
-                    if (category != 'food_order') continue;
+                    if (category != 'food_order' && category != 'marketplace_order') continue;
 
                     final status = (tx['status'] ?? '')
                         .toString()

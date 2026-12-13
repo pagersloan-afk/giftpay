@@ -198,10 +198,14 @@ class _RecentTransactionsSectionState extends State<RecentTransactionsSection> {
                   ? (senderName.isNotEmpty ? "from – $senderName" : "Wallet Funding")
                   : category == "food_order_refund" || category == "food_refund"
                   ? "Food Order Refund"
+                  : category == "marketplace_order_refund"
+                  ? "Marketplace Order Refund"
                   : (rawTitle.isEmpty || rawTitle.toLowerCase() == "transaction"
                         ? (category == "food_order"
                               ? "GiftPay Food Order"
-                              : "Transaction")
+                              : category == "marketplace_order"
+                                  ? "GiftPay Marketplace Order"
+                                  : "Transaction")
                         : rawTitle);
               final amount = t["amount"] ?? 0;
               final rawDate = t["date"] ?? t["timestamp"];

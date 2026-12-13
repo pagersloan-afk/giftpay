@@ -70,19 +70,6 @@ extension _FoodOrderingCartSection on _FoodOrderingScreenState {
       return;
     }
 
-    if (delta > 0) {
-      final selectedItem = _item(id);
-      final selectedMerchant = '${selectedItem?['merchantUid'] ?? ''}';
-      final cartMerchantIds = _cart.keys
-          .map((cartId) => '${_item(cartId)?['merchantUid'] ?? ''}')
-          .where((merchantId) => merchantId.isNotEmpty)
-          .toSet();
-      if (cartMerchantIds.isNotEmpty &&
-          (selectedMerchant.isEmpty || !cartMerchantIds.contains(selectedMerchant))) {
-        _toast('Your cart contains meals from another restaurant. Complete or clear that restaurant order before choosing this one.');
-        return;
-      }
-    }
     setState(() {
       final next = (_cart[id] ?? 0) + delta;
 
@@ -553,67 +540,60 @@ extension _FoodOrderingCartSection on _FoodOrderingScreenState {
 
   Future<void> _placeOrder() async {
     if (_cart.isEmpty) return;
-
     if (_address.text.trim().length < 5) {
       _toast('Enter a complete delivery address.');
       return;
     }
-
     if (!RegExp(r'^[+0-9()\-\s]{7,25}$').hasMatch(_phone.text.trim())) {
       _toast('Enter a valid contact phone number.');
       return;
     }
 
-    setState(() => _placing = true);
-
-    try {
-      final key = 'food_${DateTime.now().microsecondsSinceEpoch}';
-
-      final response = await http.post(
-        _uri('/api/food/orders'),
-        headers: await _headers(),
-        body: jsonEncode({
-          'idempotencyKey': key,
-          'items': _cart.entries
-              .map((e) => {'itemId': e.key, 'quantity': e.value})
-              .toList(),
-          'deliveryAddress': _address.text.trim(),
-          'phone': _phone.text.trim(),
-          'notes': _notes.text.trim(),
-        }),
-      );
-
-      final data = _decode(response);
-
-      final order = data['order'] is Map
-          ? Map<String, dynamic>.from(data['order'] as Map)
-          : <String, dynamic>{};
-
-      if (!mounted) return;
-
-      setState(() {
-        _deliveryCode = data['deliveryCode']?.toString();
-        _createdOrderId = order['id']?.toString();
-        _cart.clear();
-        _placing = false;
+    final initialItems = <Map<String, dynamic>>[];
+    for (final entry in _cart.entries) {
+      final item = _item(entry.key);
+      if (item == null) {
+        _toast('A selected food item is no longer available. Refresh the menu and try again.');
+        return;
+      }
+      initialItems.add({
+        ...item,
+        'id': entry.key,
+        'source': 'food',
+        'isFoodMenuItem': true,
+        'initialQuantity': entry.value,
       });
+    }
 
-      _address.clear();
-      _phone.clear();
-      _notes.clear();
-
-      _tabs.animateTo(1);
-      await _loadOrders();
-
-      if (mounted) {
-        await _orderPlacedDialog(order);
-      }
+    // New food orders are handed to the shared Marketplace cart. Historical
+    // foodOrders remain readable and manageable through the legacy endpoints,
+    // but this screen no longer creates a separate food checkout.
+    setState(() => _placing = true);
+    final address = _address.text.trim();
+    final phone = _phone.text.trim();
+    final notes = _notes.text.trim();
+    try {
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute<void>(
+          builder: (_) => MarketplaceScreen(
+            initialFoodItems: initialItems,
+            initialDeliveryAddress: address,
+            initialPhone: phone,
+            initialNotes: notes,
+            onCheckoutComplete: () {
+              if (!mounted) return;
+              setState(() => _cart.clear());
+              _address.clear();
+              _phone.clear();
+              _notes.clear();
+            },
+          ),
+        ),
+      );
     } catch (e) {
-      if (mounted) {
-        setState(() => _placing = false);
-      }
-
-      _toast(_error(e));
+      if (mounted) _toast(_error(e));
+    } finally {
+      if (mounted) setState(() => _placing = false);
     }
   }
 

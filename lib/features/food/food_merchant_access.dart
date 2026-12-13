@@ -5,8 +5,8 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:utilityhub/config/api.dart';
 
-/// Keeps the existing food merchant endpoint and collection as the migration
-/// bridge while exposing the generalized GiftPay seller profile.
+/// GiftPay merchant identity with independently reviewed category storefronts.
+/// The old food endpoint remains the compatibility bridge for the Food module.
 class FoodMerchantAccess {
   const FoodMerchantAccess._();
 
@@ -14,6 +14,22 @@ class FoodMerchantAccess {
   static String businessCategory = 'food';
   static String sellerType = 'business';
   static Map<String, dynamic> sellerProfile = {};
+  static List<Map<String, dynamic>> storefronts = [];
+  static Map<String, dynamic> selectedStorefront = {};
+
+  static String get storefrontId => '${selectedStorefront['id'] ?? sellerProfile['storefrontId'] ?? ''}';
+
+  static void selectStorefront(Map<String, dynamic> store) {
+    selectedStorefront = Map<String, dynamic>.from(store);
+    businessCategory = '${store['category'] ?? 'food'}';
+    sellerProfile = {
+      ...sellerProfile,
+      ...store,
+      'storeName': '${store['storeName'] ?? 'My GiftPay Store'}',
+      'businessCategory': businessCategory,
+      'storefrontId': '${store['id'] ?? ''}',
+    };
+  }
 
   static Future<bool> check() async {
     final user = FirebaseAuth.instance.currentUser;
@@ -21,43 +37,37 @@ class FoodMerchantAccess {
       debugPrint('[GiftPay Marketplace access] DENIED: no Firebase user is signed in.');
       applicationStatus = 'not_applied';
       sellerProfile = {};
+      storefronts = [];
+      selectedStorefront = {};
       return false;
     }
-
     final token = await user.getIdToken();
-    if (token == null || token.isEmpty) {
-      throw Exception('Unable to authenticate this account.');
-    }
-
+    if (token == null || token.isEmpty) throw Exception('Unable to authenticate this account.');
     final response = await http.get(
       Uri.parse(ApiConfig.api('/api/food/merchant/access')),
       headers: {'Authorization': 'Bearer $token', 'Accept': 'application/json'},
     );
-
     dynamic body;
-    try {
-      body = jsonDecode(response.body);
-    } catch (_) {
-      throw Exception('Seller access endpoint returned invalid JSON.');
-    }
+    try { body = jsonDecode(response.body); } catch (_) { throw Exception('Seller access endpoint returned invalid JSON.'); }
     if (response.statusCode < 200 || response.statusCode >= 300 || body is! Map) {
-      final message = body is Map ? '${body['message'] ?? 'Request failed.'}' : 'Request failed.';
-      throw Exception('Seller access API HTTP ${response.statusCode}: $message');
+      throw Exception(body is Map ? '${body['message'] ?? 'Request failed.'}' : 'Request failed.');
     }
-
-    applicationStatus = '${body['applicationStatus'] ?? (body['isMerchant'] == true ? 'approved' : 'not_applied')}';
-    sellerProfile = body['sellerProfile'] is Map
-        ? Map<String, dynamic>.from(body['sellerProfile'] as Map)
-        : {};
-    businessCategory = '${sellerProfile['businessCategory'] ?? 'food'}';
+    applicationStatus = '${body['applicationStatus'] ?? 'not_applied'}';
+    sellerProfile = body['sellerProfile'] is Map ? Map<String, dynamic>.from(body['sellerProfile'] as Map) : {};
+    selectedStorefront = {};
+    storefronts = body['storefronts'] is List
+        ? (body['storefronts'] as List).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()
+        : [];
     sellerType = '${sellerProfile['sellerType'] ?? 'business'}';
-    return body['isSeller'] == true || body['isMerchant'] == true;
+    final approved = storefronts.where((s) => s['status'] == 'approved' && s['isActive'] != false).toList();
+    final chosen = approved.isNotEmpty ? approved.first : (storefronts.isNotEmpty ? storefronts.first : null);
+    if (chosen != null) selectStorefront(chosen);
+    businessCategory = '${selectedStorefront['category'] ?? sellerProfile['businessCategory'] ?? 'food'}';
+    return body['isSeller'] == true || body['isMerchant'] == true || approved.isNotEmpty;
   }
 
   static Future<String> apply({
     required String legalOwnerName,
-    required String businessName,
-    required String businessCategory,
     required String sellerType,
     required String businessType,
     required String registrationType,
@@ -65,49 +75,33 @@ class FoodMerchantAccess {
     required String phone,
     required String businessEmail,
     required String address,
-    required String regulatoryPermitNumber,
-    required String description,
+    required List<Map<String, String>> storefronts,
   }) async {
     final user = FirebaseAuth.instance.currentUser;
     if (user == null) throw Exception('Please sign in first.');
     final token = await user.getIdToken();
     if (token == null || token.isEmpty) throw Exception('Unable to authenticate this account.');
-
     final response = await http.post(
       Uri.parse(ApiConfig.api('/api/food/merchant/apply')),
-      headers: {
-        'Authorization': 'Bearer $token',
-        'Accept': 'application/json',
-        'Content-Type': 'application/json',
-      },
+      headers: {'Authorization': 'Bearer $token', 'Accept': 'application/json', 'Content-Type': 'application/json'},
       body: jsonEncode({
-        'legalOwnerName': legalOwnerName.trim(),
-        'businessName': businessName.trim(),
-        'restaurantName': businessName.trim(), // legacy compatibility
-        'businessCategory': businessCategory,
-        'sellerType': sellerType,
-        'businessType': businessType,
-        'registrationType': registrationType,
-        'registrationNumber': registrationNumber.trim(),
-        'phone': phone.trim(),
-        'businessEmail': businessEmail.trim(),
-        'address': address.trim(),
-        'regulatoryPermitNumber': regulatoryPermitNumber.trim(),
-        'foodSafetyPermitNumber': businessCategory == 'food' ? regulatoryPermitNumber.trim() : '',
-        'description': description.trim(),
+        'legalOwnerName': legalOwnerName.trim(), 'sellerType': sellerType,
+        'businessType': businessType, 'registrationType': registrationType,
+        'registrationNumber': registrationNumber.trim(), 'phone': phone.trim(),
+        'businessEmail': businessEmail.trim(), 'address': address.trim(),
+        'storefronts': storefronts.map((s) => {
+          'category': s['category'], 'storeName': s['storeName'],
+          'regulatoryPermitNumber': s['regulatoryPermitNumber'] ?? '',
+          'description': s['description'] ?? '',
+        }).toList(),
       }),
     );
-
     dynamic body;
-    try {
-      body = jsonDecode(response.body);
-    } catch (_) {
-      throw Exception('Seller application API returned invalid JSON.');
-    }
+    try { body = jsonDecode(response.body); } catch (_) { throw Exception('Seller application API returned invalid JSON.'); }
     if (response.statusCode < 200 || response.statusCode >= 300 || body is! Map || body['status'] != true) {
       throw Exception(body is Map ? '${body['message'] ?? 'Unable to submit application.'}' : 'Unable to submit application.');
     }
     applicationStatus = '${body['applicationStatus'] ?? 'pending'}';
-    return '${body['message'] ?? 'Seller application submitted for review.'}';
+    return '${body['message'] ?? 'Storefront applications submitted for review.'}';
   }
 }

@@ -9,6 +9,7 @@ import 'package:utilityhub/config/api.dart';
 import 'package:utilityhub/core/widgets/app_responsive_layout.dart';
 import 'package:utilityhub/core/widgets/giftpay_background.dart';
 import 'package:utilityhub/features/food/food_merchant_access.dart';
+import 'package:utilityhub/features/food/food_merchant_screen.dart';
 import 'package:utilityhub/features/food/marketplace_seller_screen.dart';
 import 'package:utilityhub/features/food/marketplace_screen.dart';
 import 'package:utilityhub/features/food/food_merchant_launcher.dart';
@@ -111,7 +112,7 @@ class _FoodOrderingScreenState extends State<FoodOrderingScreen>
         return;
       }
       await Navigator.of(context).push(
-        MaterialPageRoute(builder: (_) => const MarketplaceSellerScreen()),
+        MaterialPageRoute(builder: (_) => const FoodMerchantScreen()),
       );
     } catch (e) {
       if (!mounted) return;

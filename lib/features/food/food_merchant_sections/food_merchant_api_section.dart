@@ -95,32 +95,42 @@ extension _FoodMerchantApiSection on _FoodMerchantScreenState {
   }
 
   Future<void> _loadOrders() async {
-    if (mounted)
-      setState(() {
-        _loadingOrders = true;
-        _ordersError = null;
-      });
+    if (mounted) setState(() { _loadingOrders = true; _ordersError = null; });
     try {
-      final res = await http.get(
-        _uri('/api/food/merchant/orders'),
-        headers: await _headers(),
+      final headers = await _headers();
+      final accessResponse = await http.get(_uri('/api/food/merchant/access'), headers: headers);
+      final access = _decode(accessResponse);
+      final stores = access['storefronts'] is List ? access['storefronts'] as List : const [];
+      final foodStore = stores.whereType<Map>().cast<Map>().firstWhere(
+        (store) => store['category'] == 'food' && store['status'] == 'approved',
+        orElse: () => <String, dynamic>{},
       );
-      final raw = _decode(res)['orders'];
-      if (raw is! List) throw Exception('Order response has no orders list.');
+      final sellerProfile = access['sellerProfile'] is Map ? access['sellerProfile'] as Map : const {};
+      final storefrontId = '${foodStore['id'] ?? sellerProfile['storefrontId'] ?? ''}';
+      final marketplacePath = storefrontId.isNotEmpty
+          ? '/api/marketplace/seller/orders?storefrontId=${Uri.encodeQueryComponent(storefrontId)}'
+          : '/api/marketplace/seller/orders';
+      final responses = await Future.wait([
+        http.get(_uri('/api/food/merchant/orders'), headers: headers),
+        http.get(_uri(marketplacePath), headers: headers),
+      ]);
+      final legacyRaw = _decode(responses[0])['orders'];
+      final marketplaceRaw = _decode(responses[1])['orders'];
+      if (legacyRaw is! List || marketplaceRaw is! List) throw Exception('Order response has no orders list.');
+      final combined = <Map<String, dynamic>>[
+        ...marketplaceRaw.whereType<Map>().where((e) => '${e['category'] ?? ''}' == 'food' || (e['items'] is List && (e['items'] as List).any((item) => item is Map && item['source'] == 'food'))).map((e) => {...Map<String, dynamic>.from(e), '_marketplaceOrder': true}),
+        ...legacyRaw.whereType<Map>().map((e) => {...Map<String, dynamic>.from(e), '_legacyFoodOrder': true}),
+      ];
+      int stamp(dynamic value) {
+        if (value is num) return value.toInt();
+        if (value is Map && value['_seconds'] is num) return (value['_seconds'] as num).toInt() * 1000;
+        return DateTime.tryParse('$value')?.millisecondsSinceEpoch ?? 0;
+      }
+      combined.sort((a, b) => stamp(b['createdAt']).compareTo(stamp(a['createdAt'])));
       if (!mounted) return;
-      setState(() {
-        _orders = raw
-            .whereType<Map>()
-            .map((e) => Map<String, dynamic>.from(e))
-            .toList();
-        _loadingOrders = false;
-      });
+      setState(() { _orders = combined; _loadingOrders = false; });
     } catch (e) {
-      if (mounted)
-        setState(() {
-          _ordersError = _error(e);
-          _loadingOrders = false;
-        });
+      if (mounted) setState(() { _ordersError = _error(e); _loadingOrders = false; });
     }
   }
 

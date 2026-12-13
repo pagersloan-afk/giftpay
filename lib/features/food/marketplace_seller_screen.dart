@@ -5,11 +5,13 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
+import 'package:intl/intl.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:utilityhub/config/api.dart';
 import 'package:utilityhub/core/widgets/giftpay_background.dart';
 import 'package:utilityhub/features/food/food_merchant_access.dart';
 import 'package:utilityhub/features/food/food_merchant_screen.dart';
+import 'package:utilityhub/features/food/food_merchant_sections/merchant_chat_inbox_screen.dart';
 
 class MarketplaceSellerScreen extends StatefulWidget {
   const MarketplaceSellerScreen({super.key});
@@ -31,6 +33,7 @@ class _MarketplaceSellerScreenState extends State<MarketplaceSellerScreen> {
   String? _error;
   String get _category => FoodMerchantAccess.businessCategory;
   String get _storeName => '${FoodMerchantAccess.sellerProfile['storeName'] ?? 'My GiftPay Store'}';
+  String get _storefrontId => FoodMerchantAccess.storefrontId;
 
   static const _categoryNames = {
     'food': 'Food & Restaurants',
@@ -54,11 +57,17 @@ class _MarketplaceSellerScreenState extends State<MarketplaceSellerScreen> {
 
   Uri _uri(String path) => Uri.parse(ApiConfig.api(path));
 
+  String _money(dynamic value) {
+    final amount = num.tryParse('$value') ?? 0;
+    return NumberFormat.currency(locale: 'en_NG', symbol: '₦', decimalDigits: 2)
+        .format(amount);
+  }
+
   Future<void> _loadProducts() async {
     setState(() { _loading = true; _error = null; });
     try {
       final response = await http.get(
-        _uri('/api/marketplace/seller/products'),
+        _uri('/api/marketplace/seller/products').replace(queryParameters: {'storefrontId': _storefrontId}),
         headers: {'Authorization': 'Bearer ${await _token()}', 'Accept': 'application/json'},
       );
       final body = jsonDecode(response.body);
@@ -79,8 +88,12 @@ class _MarketplaceSellerScreenState extends State<MarketplaceSellerScreen> {
 
   Future<String> _uploadImage(XFile file) async {
     final bytes = await file.readAsBytes();
-    final request = http.MultipartRequest('POST', _uri('/api/marketplace/seller/product-image'));
+    final uploadPath = _category == 'food'
+        ? '/api/food/merchant/menu-image'
+        : '/api/marketplace/seller/product-image';
+    final request = http.MultipartRequest('POST', _uri(uploadPath));
     request.headers['Authorization'] = 'Bearer ${await _token()}';
+    request.fields['storefrontId'] = _storefrontId;
     request.files.add(http.MultipartFile.fromBytes(
       'image', bytes, filename: file.name,
       contentType: MediaType('image', file.mimeType?.split('/').last ?? 'jpeg'),
@@ -104,7 +117,7 @@ class _MarketplaceSellerScreenState extends State<MarketplaceSellerScreen> {
     Future<void> load(StateSetter update) async {
       try {
         final response = await http.get(
-          _uri('/api/marketplace/seller/settlement'),
+          _uri('/api/marketplace/seller/settlement').replace(queryParameters: {'storefrontId': _storefrontId}),
           headers: {'Authorization': 'Bearer ${await _token()}', 'Accept': 'application/json'},
         );
         final body = jsonDecode(response.body);
@@ -142,7 +155,7 @@ class _MarketplaceSellerScreenState extends State<MarketplaceSellerScreen> {
                           children: [
                             const Text('Current wallet balance', style: TextStyle(color: _muted, fontSize: 12)),
                             const SizedBox(height: 5),
-                            Text('₦${settlement['availableBalance'] ?? 0}', style: const TextStyle(color: _cyan, fontSize: 25, fontWeight: FontWeight.w900)),
+                            Text(_money(settlement['availableBalance']), style: const TextStyle(color: _cyan, fontSize: 25, fontWeight: FontWeight.w900)),
                             const SizedBox(height: 12),
                             const Text('All eligible food and marketplace order earnings are credited directly to this GiftPay wallet.', style: TextStyle(color: _muted, fontSize: 12, height: 1.5)),
                             const SizedBox(height: 8),
@@ -153,7 +166,7 @@ class _MarketplaceSellerScreenState extends State<MarketplaceSellerScreen> {
                             else for (final entry in entries.take(10))
                               ListTile(
                                 contentPadding: EdgeInsets.zero,
-                                title: Text('₦${entry['amount'] ?? 0}', style: const TextStyle(color: Colors.white)),
+                                title: Text(_money(entry['amount']), style: const TextStyle(color: Colors.white)),
                                 subtitle: Text('${entry['description'] ?? entry['orderId'] ?? 'Marketplace order'}', style: const TextStyle(color: _muted)),
                                 trailing: const Icon(Icons.check_circle, color: _cyan, size: 18),
                               ),
@@ -173,7 +186,7 @@ class _MarketplaceSellerScreenState extends State<MarketplaceSellerScreen> {
     String? error;
     Future<void> load(StateSetter update) async {
       try {
-        final response = await http.get(_uri('/api/marketplace/seller/orders'), headers: {'Authorization': 'Bearer ${await _token()}', 'Accept': 'application/json'});
+        final response = await http.get(_uri('/api/marketplace/seller/orders').replace(queryParameters: {'storefrontId': _storefrontId}), headers: {'Authorization': 'Bearer ${await _token()}', 'Accept': 'application/json'});
         final body = jsonDecode(response.body);
         if (response.statusCode < 200 || response.statusCode >= 300 || body is! Map || body['status'] != true) throw Exception(body is Map ? body['message'] ?? 'Unable to load orders' : 'Unable to load orders');
         orders = body['orders'] is List ? (body['orders'] as List).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList() : [];
@@ -189,16 +202,34 @@ class _MarketplaceSellerScreenState extends State<MarketplaceSellerScreen> {
         title: const Text('Marketplace orders', style: TextStyle(color: Colors.white)),
         content: SizedBox(width: 520, child: loading ? const Center(child: CircularProgressIndicator()) : error != null ? Text(error!, style: const TextStyle(color: Colors.white)) : orders.isEmpty ? const Text('No marketplace orders yet.', style: TextStyle(color: _muted)) : ListView(shrinkWrap: true, children: [
           for (final order in orders) ...[
-            ListTile(contentPadding: EdgeInsets.zero, title: Text('Order ${order['id']}', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800)), subtitle: Text('${order['items'] is List ? (order['items'] as List).length : 0} item(s) • ₦${order['subtotal']} • ${order['status']}', style: const TextStyle(color: _muted)), trailing: PopupMenuButton<String>(onSelected: (status) async {
+            ListTile(contentPadding: EdgeInsets.zero, title: Text('Order ${order['id']}', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800)), subtitle: Text('${order['items'] is List ? (order['items'] as List).length : 0} item(s) • ₦${order['total'] ?? order['subtotal']} • ${order['status']} • payment: ${order['paymentStatus'] ?? 'unknown'}', style: const TextStyle(color: _muted)), trailing: PopupMenuButton<String>(onSelected: (status) async {
+              if (status == 'cancelled') {
+                final confirmed = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
+                  backgroundColor: _navy,
+                  title: const Text('Cancel this order?', style: TextStyle(color: Colors.white)),
+                  content: const Text('The customer’s reserved GiftPay wallet amount will be refunded.', style: TextStyle(color: _muted)),
+                  actions: [
+                    TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Keep order')),
+                    FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Cancel order and refund')),
+                  ],
+                ));
+                if (confirmed != true) return;
+              }
               try {
                 final tracking = TextEditingController(text: '${order['trackingNumber'] ?? ''}'); final courier = TextEditingController(text: '${order['courierName'] ?? ''}'); final note = TextEditingController(text: '${order['deliveryNote'] ?? ''}');
               if (status == 'shipped') { final ok = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(backgroundColor: _navy, title: const Text('Delivery details', style: TextStyle(color: Colors.white)), content: Column(mainAxisSize: MainAxisSize.min, children: [TextField(controller: courier, decoration: const InputDecoration(labelText: 'Courier / delivery service')), TextField(controller: tracking, decoration: const InputDecoration(labelText: 'Tracking number')), TextField(controller: note, decoration: const InputDecoration(labelText: 'Delivery note'))]), actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')), FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Dispatch'))])); if (ok != true) { tracking.dispose(); courier.dispose(); note.dispose(); return; } }
-              final response = await http.patch(_uri('/api/marketplace/seller/orders/${order['id']}'), headers: {'Authorization': 'Bearer ${await _token()}', 'Content-Type': 'application/json'}, body: jsonEncode({'status': status, 'trackingNumber': tracking.text.trim(), 'courierName': courier.text.trim(), 'deliveryNote': note.text.trim()})); tracking.dispose(); courier.dispose(); note.dispose();
+              final response = await http.patch(_uri('/api/marketplace/seller/orders/${order['id']}'), headers: {'Authorization': 'Bearer ${await _token()}', 'Content-Type': 'application/json'}, body: jsonEncode({'status': status, 'trackingNumber': tracking.text.trim(), 'courierName': courier.text.trim(), 'deliveryNote': note.text.trim(), 'storefrontId': _storefrontId})); tracking.dispose(); courier.dispose(); note.dispose();
                 final body = jsonDecode(response.body);
                 if (response.statusCode < 200 || response.statusCode >= 300 || body is! Map || body['status'] != true) throw Exception(body is Map ? body['message'] ?? 'Unable to update order' : 'Unable to update order');
                 await load(update);
               } catch (e) { if (mounted) ScaffoldMessenger.of(this.context).showSnackBar(SnackBar(content: Text(e.toString().replaceFirst('Exception: ', '')))); }
-            }, itemBuilder: (_) => const [PopupMenuItem(value: 'processing', child: Text('Accept / Processing')), PopupMenuItem(value: 'ready_for_pickup', child: Text('Ready for pickup')), PopupMenuItem(value: 'shipped', child: Text('Shipped / Out for delivery')), PopupMenuItem(value: 'delivered_pending_confirmation', child: Text('Mark delivered (customer confirmation required)'))], child: const Icon(Icons.more_vert, color: _cyan))),
+            }, itemBuilder: (_) => [
+              if (['pending', 'placed', 'processing', 'ready_for_pickup'].contains('${order['status']}')) const PopupMenuItem(value: 'cancelled', child: Text('Cancel order and refund customer')),
+              if (['pending', 'placed'].contains('${order['status']}')) const PopupMenuItem(value: 'processing', child: Text('Accept / Processing')),
+              if ('${order['status']}' == 'processing') const PopupMenuItem(value: 'ready_for_pickup', child: Text('Ready for pickup')),
+              if (['processing', 'ready_for_pickup'].contains('${order['status']}')) const PopupMenuItem(value: 'shipped', child: Text('Shipped / Out for delivery')),
+              if ('${order['status']}' == 'shipped') const PopupMenuItem(value: 'delivered_pending_confirmation', child: Text('Mark delivered (customer confirmation required)')),
+            ], child: const Icon(Icons.more_vert, color: _cyan))),
             const Divider(color: Colors.white12),
           ],
         ])),
@@ -245,7 +276,7 @@ class _MarketplaceSellerScreenState extends State<MarketplaceSellerScreen> {
                       _uri('/api/marketplace/seller/store'),
                       headers: {'Authorization': 'Bearer ${await _token()}', 'Content-Type': 'application/json'},
                       body: jsonEncode({
-                        'storeName': storeName.text.trim(), 'description': description.text.trim(),
+                        'storefrontId': _storefrontId, 'storeName': storeName.text.trim(), 'description': description.text.trim(),
                         'address': address.text.trim(), 'phone': phone.text.trim(),
                         'logoUrl': logoUrl.text.trim(), 'coverUrl': coverUrl.text.trim(),
                       }),
@@ -307,6 +338,8 @@ class _MarketplaceSellerScreenState extends State<MarketplaceSellerScreen> {
           builder: (context, setDialogState) {
             final isAuto = _category == 'automobiles';
             return AlertDialog(
+              backgroundColor: Colors.black,
+              surfaceTintColor: Colors.black,
               title: Text(isAuto ? 'List a vehicle' : 'Add a product'),
               content: SizedBox(
                 width: 520,
@@ -408,7 +441,7 @@ class _MarketplaceSellerScreenState extends State<MarketplaceSellerScreen> {
                       }
                       final body = <String, dynamic>{
                         'name': name.text.trim(), 'description': description.text.trim(),
-                        'category': _category, 'subcategory': subcategory.text.trim(),
+                        'storefrontId': _storefrontId, 'category': _category, 'subcategory': subcategory.text.trim(),
                         'price': parsedPrice, 'currency': 'NGN', 'images': imageUrls,
                         'attributes': attributes,
                         if (stock.text.trim().isNotEmpty) 'stockQuantity': int.tryParse(stock.text.trim()),
@@ -448,9 +481,9 @@ class _MarketplaceSellerScreenState extends State<MarketplaceSellerScreen> {
   Future<void> _toggleProduct(Map<String, dynamic> product, bool active) async {
     try {
       final response = await http.patch(
-        _uri('/api/marketplace/seller/products/${product['id']}'),
+        _uri('/api/marketplace/seller/products/${product['id']}').replace(queryParameters: {'storefrontId': _storefrontId}),
         headers: {'Authorization': 'Bearer ${await _token()}', 'Content-Type': 'application/json'},
-        body: jsonEncode({'active': active}),
+        body: jsonEncode({'active': active, 'storefrontId': _storefrontId}),
       );
       final body = jsonDecode(response.body);
       if (response.statusCode < 200 || response.statusCode >= 300 || body is! Map || body['status'] != true) {
@@ -483,6 +516,13 @@ class _MarketplaceSellerScreenState extends State<MarketplaceSellerScreen> {
           backgroundColor: _navy, foregroundColor: Colors.white,
           actions: [
             IconButton(onPressed: _showSellerOrders, icon: const Icon(Icons.receipt_long_outlined), tooltip: 'Marketplace orders'),
+            IconButton(
+              onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
+                builder: (_) => MerchantChatInboxScreen(storefrontId: _storefrontId),
+              )),
+              icon: const Icon(Icons.forum_outlined),
+              tooltip: 'Customer messages',
+            ),
             IconButton(onPressed: _showSellerSettlement, icon: const Icon(Icons.account_balance_wallet_outlined), tooltip: 'Seller settlement'),
             IconButton(onPressed: _showStoreSettings, icon: const Icon(Icons.storefront_outlined), tooltip: 'Store profile'),
             if (_category == 'food')

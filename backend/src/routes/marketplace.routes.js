@@ -28,8 +28,23 @@ router.get("/products", controller.listPublicProducts);
 router.get("/store/:uid", controller.getPublicStore);
 
 // Authenticated customer checkout and order history.
-router.post("/checkout", authMiddleware, orders.createCheckout);
+function logCheckoutRequest(req, res, next) {
+  console.info('[Marketplace checkout] HTTP request received', {
+    method: req.method,
+    path: req.originalUrl,
+    hasAuthorization: Boolean(req.headers.authorization),
+  });
+  res.on('finish', () => {
+    console.info('[Marketplace checkout] HTTP response sent', {
+      statusCode: res.statusCode,
+    });
+  });
+  next();
+}
+
+router.post("/checkout", logCheckoutRequest, authMiddleware, orders.createCheckout);
 router.get("/orders", authMiddleware, orders.listCustomerOrders);
+router.get("/orders/:orderId/delivery-code", authMiddleware, orders.getCustomerDeliveryCode);
 // Seller-scoped order management. Every query/update is restricted to the authenticated seller UID.
 router.get("/seller/orders", authMiddleware, orders.listSellerOrders);
 router.post("/orders/:orderId/confirm-delivery", authMiddleware, orders.confirmCustomerDelivery);

@@ -81,11 +81,14 @@ class _VerifyMeterScreenState extends State<VerifyMeterScreen> {
 
     setState(() => verifying = true);
     try {
+      final selectedMeterType = meterType.isNotEmpty
+          ? meterType
+          : selectedProductCode!;
       final response = await electricity.verifyMeter(
         meterNumber: meterCtrl.text.trim(),
         billerCode: widget.discoCode,
         productCode: selectedProductCode!,
-        meterType: meterType,
+        meterType: selectedMeterType,
       );
 
       if (!mounted) return;
@@ -101,7 +104,7 @@ class _VerifyMeterScreenState extends State<VerifyMeterScreen> {
         await savedMeterService.saveMeter(
           SavedMeter(
             meterNumber: meterCtrl.text.trim(),
-            meterType: meterType,
+            meterType: selectedMeterType,
             discoCode: widget.discoCode,
             customerName: customerName,
             lastUsed: DateTime.now().millisecondsSinceEpoch,
@@ -116,7 +119,7 @@ class _VerifyMeterScreenState extends State<VerifyMeterScreen> {
               customerName: customerName,
               customerAddress: customerAddress,
               discoCode: widget.discoCode,
-              meterType: meterType,
+              meterType: selectedMeterType,
               productCode: selectedProductCode!,
               validationReference: (response["validationReference"] ?? "").toString(),
             ),
@@ -193,7 +196,10 @@ class _VerifyMeterScreenState extends State<VerifyMeterScreen> {
                             child: Text(product["name"].toString()),
                           );
                         }).toList(),
-                        onChanged: (value) => setState(() => selectedProductCode = value),
+                        onChanged: (value) => setState(() {
+                          selectedProductCode = value;
+                          if (value != null) meterType = value;
+                        }),
                       ),
                     const SizedBox(height: 24),
                     SizedBox(

@@ -11,18 +11,27 @@
 
 import 'dart:convert';
 import 'package:http/http.dart' as http;
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:utilityhub/config/api.dart';
 
 class ElectricityService {
   // ⭐ Backend base URL
   final String baseUrl = ApiConfig.baseUrl;
 
+  Future<Map<String, String>> _headers() async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) throw Exception("Please sign in to continue.");
+    final token = await user.getIdToken();
+    if (token == null || token.isEmpty) throw Exception("Session expired. Please sign in again.");
+    return {"Content-Type": "application/json", "Authorization": "Bearer $token"};
+  }
+
   // -------------------------------------------------------------
   // 1. FETCH DISCO LIST (Dynamic from ClubKonnect)
   // -------------------------------------------------------------
   Future<List<Map<String, dynamic>>> fetchDiscos() async {
     final uri = Uri.parse("$baseUrl/api/electricity/discos");
-    final response = await http.get(uri);
+    final response = await http.get(uri, headers: await _headers());
     final data = jsonDecode(response.body);
 
     if (data["status"] == true) {

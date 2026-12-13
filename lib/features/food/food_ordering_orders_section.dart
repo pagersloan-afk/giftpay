@@ -12,13 +12,13 @@ extension _FoodOrderingOrdersSection on _FoodOrderingScreenState {
 
     try {
       final response = await http.get(
-        _uri('/api/food/orders/$id/delivery-code'),
+        _uri(order['_marketplaceOrder'] == true ? '/api/marketplace/orders/$id/delivery-code' : '/api/food/orders/$id/delivery-code'),
         headers: await _headers(),
       );
       final data = _decode(response);
       final code = data['deliveryCode']?.toString() ?? '';
 
-      if (!RegExp(r'^\\d{6}$').hasMatch(code)) {
+      if (!RegExp(r'^\d{6}$').hasMatch(code)) {
         throw Exception(
           'The server did not return a valid six-digit delivery code.',
         );
@@ -140,7 +140,7 @@ extension _FoodOrderingOrdersSection on _FoodOrderingScreenState {
     }
     try {
       final response = await http.post(
-        _uri('/api/food/orders/$id/confirm-delivery'),
+        _uri(order['_marketplaceOrder'] == true ? '/api/marketplace/orders/$id/confirm-delivery' : '/api/food/orders/$id/confirm-delivery'),
         headers: await _headers(),
         body: jsonEncode({'deliveryCode': code}),
       );
@@ -156,9 +156,9 @@ extension _FoodOrderingOrdersSection on _FoodOrderingScreenState {
     final id = '${order['id'] ?? ''}';
     if (id.isEmpty) return;
     try {
-      _decode(
-        await http.get(_uri('/api/food/orders/$id'), headers: await _headers()),
-      );
+      if (order['_marketplaceOrder'] != true) {
+        _decode(await http.get(_uri('/api/food/orders/$id'), headers: await _headers()));
+      }
       await _loadOrders();
     } catch (e) {
       _toast(_error(e));
@@ -507,7 +507,7 @@ extension _FoodOrderingOrdersSection on _FoodOrderingScreenState {
               ? order['items'] as List
               : const [];
           final canConfirm =
-              status == 'out_for_delivery' && payment == 'reserved';
+              (status == 'out_for_delivery' || status == 'delivered_pending_confirmation') && payment == 'reserved';
 
           return Container(
             padding: const EdgeInsets.all(16),

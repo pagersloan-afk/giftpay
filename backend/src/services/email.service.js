@@ -18,7 +18,7 @@ const transporter = nodemailer.createTransport({
 // SEND EMAIL
 // ============================================================
 
-exports.sendEmail = async ({ to, subject, html }) => {
+exports.sendEmail = async ({ to, subject, html, fromName = "GiftPay Security" }) => {
   if (!to) {
     throw new Error("Recipient email address is required");
   }
@@ -28,7 +28,7 @@ exports.sendEmail = async ({ to, subject, html }) => {
   }
 
   return transporter.sendMail({
-    from: `"GiftPay Security" <${process.env.SMTP_USER}>`,
+    from: `"${String(fromName || "GiftPay").replace(/[\r\n\"]+/g, "").slice(0, 60)}" <${process.env.SMTP_USER}>`,
     to,
     subject,
     html,
