@@ -902,11 +902,26 @@ class HistoryTile extends StatelessWidget {
   Future<void> _openReceipt(BuildContext context) async {
     final category = (transaction["category"] ?? transaction["type"] ?? '').toString().toLowerCase();
     if (category == "marketplace_order") {
+      final checkoutId = (transaction["checkoutId"] ??
+              transaction["reference"] ??
+              transaction["orderId"] ??
+              transaction["id"] ??
+              "")
+          .toString()
+          .replaceFirst(RegExp(r"_debit$"), "")
+          .trim();
+      if (checkoutId.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text("This marketplace receipt reference is unavailable.")),
+        );
+        return;
+      }
       await Navigator.of(context).push(MaterialPageRoute<void>(
-        builder: (_) => const MarketplaceCustomerOrdersScreen(),
+        builder: (_) => MarketplaceCustomerOrdersScreen(checkoutId: checkoutId),
       ));
       return;
     }
+
     if (category == "food_order" || transaction["type"]?.toString() == "food_order") {
       await _showFoodOrderReceipt(context);
       return;

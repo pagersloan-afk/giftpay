@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:utilityhub/features/food/food_customer_messages_screen.dart';
+import 'package:utilityhub/features/food/marketplace_storefront_screen.dart';
+import 'package:utilityhub/features/food/marketplace_formatters.dart';
 
 /// Shared customer detail page for every non-food marketplace category.
 /// It reuses the established GiftPay food-chat Firestore conversation model,
@@ -30,6 +32,19 @@ class _MarketplaceProductDetailScreenState
 
   int _quantity = 1;
   int _imageIndex = 0;
+  late final PageController _imagePageController;
+
+  @override
+  void initState() {
+    super.initState();
+    _imagePageController = PageController();
+  }
+
+  @override
+  void dispose() {
+    _imagePageController.dispose();
+    super.dispose();
+  }
 
   Map<String, dynamic> get _product => widget.product;
   String get _name => '${_product['name'] ?? 'Marketplace item'}';
@@ -122,6 +137,31 @@ class _MarketplaceProductDetailScreenState
     }
   }
 
+  Future<void> _openStorefront() async {
+    final storefrontId = _storefrontId.trim();
+    // Legacy storefront IDs are synthetic (`legacy_<category>_<uid>`), not
+    // merchantStorefronts document IDs. The public endpoint accepts the
+    // merchant UID for these legacy food stores.
+    final storeId = storefrontId.isNotEmpty && !storefrontId.startsWith('legacy_')
+        ? storefrontId
+        : _merchantUid.trim();
+    if (storeId.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('This listing is missing its storefront information.')),
+      );
+      return;
+    }
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => MarketplaceStorefrontScreen(
+          storeId: storeId,
+          onAddToCart: widget.onAddToCart,
+          onOpenCart: widget.onOpenCart,
+        ),
+      ),
+    );
+  }
+
   Future<void> _askSeller() async {
     if (_merchantUid.trim().isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -167,11 +207,42 @@ class _MarketplaceProductDetailScreenState
               Container(color: const Color(0xFF1E293B), child: const Icon(Icons.inventory_2_outlined, color: _muted, size: 58))
             else
               PageView.builder(
+                controller: _imagePageController,
                 itemCount: images.length,
                 onPageChanged: (index) => setState(() => _imageIndex = index),
                 itemBuilder: (_, index) => Image.network(
                   images[index], fit: BoxFit.contain,
                   errorBuilder: (_, __, ___) => Container(color: const Color(0xFF1E293B), child: const Icon(Icons.broken_image_outlined, color: _muted, size: 48)),
+                ),
+              ),
+            if (images.length > 1)
+              Positioned(
+                left: 8,
+                right: 8,
+                top: 0,
+                bottom: 0,
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    _galleryArrow(
+                      Icons.chevron_left,
+                      onPressed: _imageIndex > 0
+                          ? () => _imagePageController.previousPage(
+                                duration: const Duration(milliseconds: 220),
+                                curve: Curves.easeOut,
+                              )
+                          : null,
+                    ),
+                    _galleryArrow(
+                      Icons.chevron_right,
+                      onPressed: _imageIndex < images.length - 1
+                          ? () => _imagePageController.nextPage(
+                                duration: const Duration(milliseconds: 220),
+                                curve: Curves.easeOut,
+                              )
+                          : null,
+                    ),
+                  ],
                 ),
               ),
             Positioned(left: 12, top: 12, child: _pill(_categoryName(), Colors.white)),
@@ -189,12 +260,28 @@ class _MarketplaceProductDetailScreenState
           itemCount: images.length,
           separatorBuilder: (_, __) => const SizedBox(width: 8),
           itemBuilder: (_, index) => GestureDetector(
-            onTap: () => setState(() => _imageIndex = index),
+            onTap: () => _imagePageController.animateToPage(
+              index,
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOut,
+            ),
             child: ClipRRect(borderRadius: BorderRadius.circular(9), child: Image.network(images[index], width: 66, height: 66, fit: BoxFit.cover)),
           ),
         )),
       ],
     ]);
+  }
+
+  Widget _galleryArrow(IconData icon, {required VoidCallback? onPressed}) {
+    return Material(
+      color: Colors.black.withOpacity(.62),
+      shape: const CircleBorder(),
+      child: IconButton(
+        tooltip: icon == Icons.chevron_left ? 'Previous image' : 'Next image',
+        onPressed: onPressed,
+        icon: Icon(icon, color: onPressed == null ? Colors.white38 : Colors.white, size: 30),
+      ),
+    );
   }
 
   Widget _pill(String text, Color color) => Container(
@@ -224,7 +311,7 @@ class _MarketplaceProductDetailScreenState
       Text('${_product['subcategory']}', style: const TextStyle(color: _muted)),
     ],
     const SizedBox(height: 14),
-    Text('₦${_price.toStringAsFixed(2)}', style: const TextStyle(color: _cyan, fontSize: 25, fontWeight: FontWeight.w900)),
+    Text(formatMarketplaceNgn(_price), style: const TextStyle(color: _cyan, fontSize: 25, fontWeight: FontWeight.w900)),
     const SizedBox(height: 10),
     _pill(_available ? (_stock == null ? 'Available' : '$_stock in stock') : 'Out of stock', _available ? Colors.greenAccent : Colors.redAccent),
     _section('Description', Text('${_product['description'] ?? 'Contact the seller for more information about this listing.'}', style: const TextStyle(color: Colors.white70, height: 1.55))),
@@ -236,6 +323,14 @@ class _MarketplaceProductDetailScreenState
         Text('${_product['storeDescription']}', style: const TextStyle(color: Colors.white70, height: 1.4)),
       ],
       const SizedBox(height: 12),
+      SizedBox(width: double.infinity, child: FilledButton.icon(
+        onPressed: (_storefrontId.trim().isNotEmpty || _merchantUid.trim().isNotEmpty)
+            ? _openStorefront : null,
+        icon: const Icon(Icons.storefront_outlined),
+        label: const Text('Visit this store'),
+        style: FilledButton.styleFrom(backgroundColor: const Color(0xFF075985), foregroundColor: Colors.white),
+      )),
+      const SizedBox(height: 8),
       SizedBox(width: double.infinity, child: OutlinedButton.icon(
         onPressed: _askSeller,
         icon: const Icon(Icons.chat_bubble_outline),
@@ -248,7 +343,7 @@ class _MarketplaceProductDetailScreenState
       Text('$_quantity', style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w800)),
       IconButton(onPressed: _quantity < 50 && (_stock == null || _quantity < _stock!) ? () => setState(() => _quantity++) : null, icon: const Icon(Icons.add_circle_outline, color: _cyan)),
       const Spacer(),
-      Flexible(child: Text('Subtotal: ₦${(_price * _quantity).toStringAsFixed(2)}', textAlign: TextAlign.end, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800))),
+      Flexible(child: Text('Subtotal: ${formatMarketplaceNgn(_price * _quantity)}', textAlign: TextAlign.end, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800))),
     ])),
     if (_category == 'services')
       _section('Service request', const Text('Add your preferred date, time and service location in the order notes during checkout. The service provider can then contact you to confirm the arrangement.', style: TextStyle(color: Colors.white70, height: 1.45))),

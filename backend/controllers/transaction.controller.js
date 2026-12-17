@@ -1,12 +1,14 @@
 const admin = require("firebase-admin");
 
 exports.getTransactionHistory = async (req, res) => {
-  const { userId } = req.query;
+  // The authenticated Firebase UID is the only source of identity.
+  // Never trust a userId supplied in the query string.
+  const userId = req.user?.uid;
 
   if (!userId) {
-    return res.status(400).json({
+    return res.status(401).json({
       status: false,
-      message: "Missing userId",
+      message: "Authentication required",
     });
   }
 
@@ -35,8 +37,17 @@ exports.getTransactionHistory = async (req, res) => {
             : (tx.createdAt && typeof tx.createdAt.toDate === "function")
               ? tx.createdAt.toDate().getTime()
               : Date.parse(tx.timestamp || tx.date || tx.createdAt) || 0,
-        type: tx.category === "food_order" ? "food_order" : (tx.type || "wallet"),
-        title: tx.title || (tx.category === "food_order" ? "GiftPay Food Order" : undefined),
+        type: tx.category === "food_order"
+          ? "food_order"
+          : tx.category === "marketplace_order"
+            ? "marketplace_order"
+            : (tx.type || "wallet"),
+        title: tx.title ||
+          (tx.category === "food_order"
+            ? "GiftPay Food Order"
+            : tx.category === "marketplace_order"
+              ? "GiftPay Marketplace Order"
+              : undefined),
       }))
       .filter((tx) => tx.amount && tx.timestamp);
 
@@ -116,6 +127,58 @@ exports.getTransactionHistory = async (req, res) => {
         status: order.orderStatus,
         paymentStatus: order.paymentStatus,
       };
+    });
+
+    // ---------------------------------------------------------
+    // 3B. FETCH MARKETPLACE CHECKOUTS
+    // ---------------------------------------------------------
+    // Marketplace checkout receipts are stored separately from the wallet
+    // transaction array. Enrich history from the authoritative checkout
+    // records so every marketplace purchase appears in the full History tab.
+    const marketplaceCheckoutSnap = await db
+      .collection("marketplaceCheckouts")
+      .where("customerUid", "==", userId)
+      .limit(100)
+      .get();
+
+    const marketplaceCheckoutIds = new Set();
+    const marketplaceTx = marketplaceCheckoutSnap.docs.map((doc) => {
+      const checkout = doc.data() || {};
+      const createdAt = checkout.createdAt;
+      const timestamp = typeof createdAt === "number"
+        ? createdAt
+        : createdAt && typeof createdAt.toDate === "function"
+          ? createdAt.toDate().getTime()
+          : Date.parse(createdAt || "") || 0;
+      marketplaceCheckoutIds.add(doc.id);
+      return {
+        id: `${doc.id}_debit`,
+        checkoutId: doc.id,
+        orderId: doc.id,
+        reference: doc.id,
+        type: "marketplace_order",
+        category: "marketplace_order",
+        title: "GiftPay Marketplace Order",
+        description: `Marketplace checkout ${doc.id.slice(0, 12)}`,
+        amount: Number(checkout.total) || 0,
+        currency: checkout.currency || "NGN",
+        timestamp,
+        date: createdAt || timestamp,
+        status: checkout.status || "placed",
+        paymentStatus: checkout.paymentStatus || "reserved",
+        sellerOrderIds: Array.isArray(checkout.sellerOrderIds) ? checkout.sellerOrderIds : [],
+        items: Array.isArray(checkout.items) ? checkout.items : [],
+      };
+    }).filter((tx) => tx.amount > 0 && tx.timestamp > 0);
+
+    // Use the enriched checkout receipt instead of its less-detailed wallet
+    // debit mirror. Preserve refund entries and unrelated wallet activity.
+    walletTx = walletTx.filter((tx) => {
+      if (tx.category !== "marketplace_order") return true;
+      const checkoutId = String(tx.reference || tx.checkoutId || tx.orderId || "")
+        .replace(/_debit$/, "")
+        .trim();
+      return !marketplaceCheckoutIds.has(checkoutId);
     });
 
     // ---------------------------------------------------------
@@ -241,6 +304,7 @@ exports.getTransactionHistory = async (req, res) => {
     // ---------------------------------------------------------
     const all = [
       ...walletTx,
+      ...marketplaceTx,
       ...uniqueServiceTx,
       ...bulkTx,
     ];

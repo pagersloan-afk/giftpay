@@ -71,7 +71,7 @@ async function sendMarketplaceOrderStatusNotification({ userId, order = {}, stat
   if (!userId) return;
   const labels = {
     processing: 'is being prepared', ready_for_pickup: 'is ready for pickup',
-    shipped: 'has been dispatched', delivered_pending_confirmation: 'is awaiting your delivery confirmation',
+    shipped: 'has been dispatched', delivered_pending_confirmation: 'is waiting for you to share the delivery code so the seller can verify handover',
     delivered: 'has been marked delivered', cancelled: 'was cancelled and its reserved amount refunded',
   };
   const store = String(order.storeName || 'A seller');
@@ -80,4 +80,16 @@ async function sendMarketplaceOrderStatusNotification({ userId, order = {}, stat
   await sendNotification(userId, 'GiftPay order update', `${message}${suffix}`, 'marketplace');
 }
 
-module.exports = { sendMarketplaceOrderNotifications, sendMarketplaceOrderStatusNotification };
+async function sendMarketplaceSellerCancellationNotification({ sellerUid, order = {} }) {
+  if (!sellerUid) return;
+  const store = String(order.storeName || 'Your storefront');
+  const orderRef = String(order.id || '').slice(0, 12);
+  await sendNotification(
+    sellerUid,
+    'Marketplace order cancelled',
+    `${store}: the customer cancelled order ${orderRef}. The customer refund has been processed and tracked stock has been restored where available.`,
+    'marketplace',
+  );
+}
+
+module.exports = { sendMarketplaceOrderNotifications, sendMarketplaceOrderStatusNotification, sendMarketplaceSellerCancellationNotification };

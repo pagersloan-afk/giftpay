@@ -9,6 +9,8 @@ import 'package:utilityhub/features/food/food_merchant_launcher.dart';
 import 'package:utilityhub/features/food/food_ordering_screen.dart';
 import 'package:utilityhub/features/food/marketplace_customer_orders_screen.dart';
 import 'package:utilityhub/features/food/marketplace_product_detail_screen.dart';
+import 'package:utilityhub/features/food/marketplace_storefront_screen.dart';
+import 'package:utilityhub/features/food/marketplace_formatters.dart';
 import 'package:utilityhub/features/wallet/transfer/wigets/pin_entry_dialog.dart';
 
 class MarketplaceScreen extends StatefulWidget {
@@ -126,6 +128,29 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Added to your shopping cart')));
   }
 
+  Future<void> _openProductStorefront(Map<String, dynamic> product) async {
+    final storefrontId = '${product['storefrontId'] ?? ''}'.trim();
+    final merchantUid = '${product['merchantUid'] ?? ''}'.trim();
+    final storeId = storefrontId.isNotEmpty && !storefrontId.startsWith('legacy_')
+        ? storefrontId
+        : merchantUid;
+    if (storeId.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Store information is unavailable for this listing.')),
+      );
+      return;
+    }
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => MarketplaceStorefrontScreen(
+          storeId: storeId,
+          onAddToCart: (item, quantity) => _addToCart(item, quantity: quantity),
+          onOpenCart: _showCart,
+        ),
+      ),
+    );
+  }
+
   void _openMarketplaceProduct(Map<String, dynamic> product) {
     Navigator.of(context).push(MaterialPageRoute<void>(
       builder: (_) => MarketplaceProductDetailScreen(
@@ -170,10 +195,10 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                 if (entries.isEmpty) const Padding(padding: EdgeInsets.all(28), child: Center(child: Text('Your cart is empty.', style: TextStyle(color: _muted))))
                 else Flexible(child: ListView(shrinkWrap: true, children: [
                   for (final entry in entries)
-                    ListTile(contentPadding: EdgeInsets.zero, title: Text('${entry.value['product']['name']}', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700)), subtitle: Text('₦${entry.value['product']['price']} each', style: const TextStyle(color: _muted)), trailing: Row(mainAxisSize: MainAxisSize.min, children: [IconButton(onPressed: () { setState(() { final q = entry.value['quantity'] as int; if (q <= 1) { _cart.remove(entry.key); } else { entry.value['quantity'] = q - 1; } }); refresh(() {}); }, icon: const Icon(Icons.remove_circle_outline, color: Colors.white)), Text('${entry.value['quantity']}', style: const TextStyle(color: Colors.white)), IconButton(onPressed: () { setState(() { final q = entry.value['quantity'] as int; if (q < 50) entry.value['quantity'] = q + 1; }); refresh(() {}); }, icon: const Icon(Icons.add_circle_outline, color: _cyan))])),
+                    ListTile(contentPadding: EdgeInsets.zero, title: Text('${entry.value['product']['name']}', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700)), subtitle: Text('${formatMarketplaceNgn(entry.value['product']['price'])} each', style: const TextStyle(color: _muted)), trailing: Row(mainAxisSize: MainAxisSize.min, children: [IconButton(onPressed: () { setState(() { final q = entry.value['quantity'] as int; if (q <= 1) { _cart.remove(entry.key); } else { entry.value['quantity'] = q - 1; } }); refresh(() {}); }, icon: const Icon(Icons.remove_circle_outline, color: Colors.white)), Text('${entry.value['quantity']}', style: const TextStyle(color: Colors.white)), IconButton(onPressed: () { setState(() { final q = entry.value['quantity'] as int; if (q < 50) entry.value['quantity'] = q + 1; }); refresh(() {}); }, icon: const Icon(Icons.add_circle_outline, color: _cyan))])),
                 ])),
                 const Divider(color: Colors.white24),
-                Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [const Text('Subtotal', style: TextStyle(color: Colors.white70)), Text('₦${total.toStringAsFixed(2)}', style: const TextStyle(color: _cyan, fontWeight: FontWeight.w900, fontSize: 18))]),
+                Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [const Text('Subtotal', style: TextStyle(color: Colors.white70)), Text(formatMarketplaceNgn(total), style: const TextStyle(color: _cyan, fontWeight: FontWeight.w900, fontSize: 18))]),
                 const SizedBox(height: 4), const Text('Applicable food delivery fees are added by GiftPay at checkout.', style: TextStyle(color: _muted, fontSize: 11)),
                 const SizedBox(height: 12),
                 TextField(controller: address, style: const TextStyle(color: Colors.white), decoration: const InputDecoration(labelText: 'Delivery address', labelStyle: TextStyle(color: _muted), enabledBorder: UnderlineInputBorder(borderSide: BorderSide(color: Colors.white24)))),
@@ -611,18 +636,33 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    '₦${product['price'] ?? 0}',
+                    formatMarketplaceNgn(product['price']),
                     style: const TextStyle(
                       color: _cyan,
                       fontWeight: FontWeight.w900,
                       fontSize: 13,
                     ),
                   ),
-                  Text(
-                    '${product['storeName'] ?? 'GiftPay Seller'}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(color: _muted, fontSize: 9),
+                  InkWell(
+                    onTap: ('${product['storefrontId'] ?? ''}'.trim().isNotEmpty ||
+                            '${product['merchantUid'] ?? ''}'.trim().isNotEmpty)
+                        ? () => _openProductStorefront(product)
+                        : null,
+                    borderRadius: BorderRadius.circular(6),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 2),
+                      child: Row(children: [
+                        const Icon(Icons.storefront_outlined, color: _cyan, size: 12),
+                        const SizedBox(width: 4),
+                        Expanded(child: Text(
+                          '${product['storeName'] ?? 'GiftPay Seller'}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(color: _cyan, fontSize: 9, fontWeight: FontWeight.w700),
+                        )),
+                        const Icon(Icons.open_in_new, color: _muted, size: 10),
+                      ]),
+                    ),
                   ),
                   const Spacer(),
                   SizedBox(
@@ -630,7 +670,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                     height: 29,
                     child: OutlinedButton(
                       onPressed: () {
-                        if (foodItem) { _openFoodProduct(product); } else { _addToCart(product); }
+                        _addToCart(product);
                       },
                       style: OutlinedButton.styleFrom(
                         foregroundColor: _cyan,
@@ -639,7 +679,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                         visualDensity: VisualDensity.compact,
                       ),
                       child: Text(
-                        foodItem ? 'View & order' : 'Add to cart',
+                        'Add to cart',
                         maxLines: 1,
                         style: const TextStyle(fontSize: 10),
                       ),

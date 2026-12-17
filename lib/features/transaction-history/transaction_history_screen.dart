@@ -285,19 +285,24 @@ class _TransactionHistoryScreenState extends State<TransactionHistoryScreen> {
       // The Recent Transactions widget successfully loads this endpoint.
       // Read only food-order entries from it so the existing Firestore
       // history sources below remain unchanged if the API is unavailable.
-      List<Map<String, dynamic>> foodOrderTx = [];
+      List<Map<String, dynamic>> orderTx = [];
       try {
+        final historyUser = FirebaseAuth.instance.currentUser;
+        final historyToken = await historyUser?.getIdToken();
+        if (historyUser == null || historyToken == null || historyToken.isEmpty) {
+          throw Exception('Authentication token unavailable.');
+        }
         final response = await http.get(
-          Uri.parse(ApiConfig.api("/transaction-history?userId=$userId")),
-          headers: const {"Accept": "application/json"},
-        );
+          Uri.parse(ApiConfig.api("/transaction-history")),
+          headers: {"Accept": "application/json", "Authorization": "Bearer $historyToken"},
+        ).timeout(const Duration(seconds: 12));
 
         if (response.statusCode >= 200 && response.statusCode < 300) {
           final decoded = jsonDecode(response.body);
           if (decoded is Map &&
               decoded["status"] == true &&
               decoded["data"] is List) {
-            foodOrderTx = (decoded["data"] as List)
+            orderTx = (decoded["data"] as List)
                 .whereType<Map>()
                 .map((raw) => Map<String, dynamic>.from(raw))
                 .where((tx) {
@@ -308,14 +313,22 @@ class _TransactionHistoryScreenState extends State<TransactionHistoryScreen> {
                   return type == "food_order" ||
                       category == "food_order" ||
                       category == "food_order_refund" ||
-                      category == "food_refund";
+                      category == "food_refund" ||
+                      type == "marketplace_order" ||
+                      category == "marketplace_order";
                 })
                 .map((tx) {
+                  final type = (tx["type"] ?? "").toString().toLowerCase();
+                  final category = (tx["category"] ?? "").toString().toLowerCase();
                   final rawTimestamp =
                       tx["timestamp"] ?? tx["date"] ?? tx["createdAt"];
                   final timestamp = _safeTimestamp(rawTimestamp);
+                  final isMarketplace =
+                      type == "marketplace_order" || category == "marketplace_order";
+                  final isFoodRefund =
+                      category == "food_order_refund" || category == "food_refund";
                   final orderId =
-                      (tx["orderId"] ?? tx["reference"] ?? tx["id"] ?? "")
+                      (tx["checkoutId"] ?? tx["orderId"] ?? tx["reference"] ?? tx["id"] ?? "")
                           .toString()
                           .replaceFirst(RegExp(r"_debit$"), "")
                           .trim();
@@ -323,20 +336,15 @@ class _TransactionHistoryScreenState extends State<TransactionHistoryScreen> {
                     ...tx,
                     "id": tx["id"] ?? orderId,
                     "orderId": orderId,
+                    "checkoutId": isMarketplace ? orderId : tx["checkoutId"],
                     "reference": tx["reference"] ?? orderId,
-                    "type": "food_order",
-                    "category": "food_order",
-                    "title":
-                        ((tx["category"] ?? tx["type"] ?? "")
-                                    .toString()
-                                    .toLowerCase() ==
-                                "food_order_refund" ||
-                            (tx["category"] ?? "").toString().toLowerCase() ==
-                                "food_refund")
+                    "type": isMarketplace ? "marketplace_order" : "food_order",
+                    "category": isMarketplace ? "marketplace_order" : "food_order",
+                    "title": isFoodRefund
                         ? "Food Order Refund"
                         : ((tx["title"]?.toString().trim().isNotEmpty == true)
-                              ? tx["title"]
-                              : "GiftPay Food Order"),
+                            ? tx["title"]
+                            : (isMarketplace ? "GiftPay Marketplace Order" : "GiftPay Food Order")),
                     "timestamp": timestamp,
                     "date": tx["date"] ?? timestamp,
                     "amount": tx["amount"] is num
@@ -358,24 +366,23 @@ class _TransactionHistoryScreenState extends State<TransactionHistoryScreen> {
         debugPrint("[TRANSACTION HISTORY] Food-order fetch failed: $e");
       }
 
-      // Replace any older wallet-only food-order row with its API-enriched
-      // counterpart. This keeps live order/payment status and avoids duplicates.
-      String foodOrderKey(Map<String, dynamic> tx) {
+      // Replace wallet-only food/marketplace rows with API-enriched order
+      // records so receipt metadata and current order status are available.
+      String orderKey(Map<String, dynamic> tx) {
         return (tx["orderId"] ?? tx["reference"] ?? tx["id"] ?? "")
             .toString()
             .replaceFirst(RegExp(r"_debit$"), "")
             .trim();
       }
 
-      final foodOrderIds = foodOrderTx
-          .map(foodOrderKey)
+      final enrichedOrderIds = orderTx
+          .map(orderKey)
           .where((id) => id.isNotEmpty)
           .toSet();
-      final walletTxWithoutReplacedFoodOrders = walletTx.where((tx) {
-        final isFood =
-            tx["type"]?.toString().toLowerCase() == "food_order" ||
-            tx["category"]?.toString().toLowerCase() == "food_order";
-        return !isFood || !foodOrderIds.contains(foodOrderKey(tx));
+      final walletTxWithoutReplacedOrders = walletTx.where((tx) {
+        final category = (tx["category"] ?? tx["type"] ?? "").toString().toLowerCase();
+        final isOrder = category == "food_order" || category == "marketplace_order";
+        return !isOrder || !enrichedOrderIds.contains(orderKey(tx));
       }).toList();
 
       // ==========================================================
@@ -467,8 +474,8 @@ class _TransactionHistoryScreenState extends State<TransactionHistoryScreen> {
       // ==========================================================
 
       final merged = <Map<String, dynamic>>[
-        ...walletTxWithoutReplacedFoodOrders,
-        ...foodOrderTx,
+        ...walletTxWithoutReplacedOrders,
+        ...orderTx,
         ...uniqueServiceTx,
         ...bulkTx,
         ...prestmitSellTx,

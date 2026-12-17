@@ -86,12 +86,18 @@ class _RecentTransactionsSectionState extends State<RecentTransactionsSection> {
 
   Future<void> loadTx() async {
     try {
-      final userId = FirebaseAuth.instance.currentUser!.uid;
-      final url = Uri.parse(
-        ApiConfig.api("/transaction-history?userId=$userId"),
-      );
+      final user = FirebaseAuth.instance.currentUser;
+      if (user == null) throw Exception('Please sign in again.');
+      final token = await user.getIdToken();
+      if (token == null || token.isEmpty) {
+        throw Exception('Authentication token unavailable.');
+      }
+      final url = Uri.parse(ApiConfig.api("/transaction-history"));
+      final res = await http.get(
+        url,
+        headers: {'Accept': 'application/json', 'Authorization': 'Bearer $token'},
+      ).timeout(const Duration(seconds: 12));
 
-      final res = await http.get(url);
       final data = jsonDecode(res.body);
 
       if (data["status"] == true) {

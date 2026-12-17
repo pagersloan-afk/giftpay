@@ -23,11 +23,8 @@ class ElectricityHistoryScreen extends StatefulWidget {
 
 class _ElectricityHistoryScreenState extends State<ElectricityHistoryScreen> {
   bool loading = true;
-  bool loadingMore = false;
-  bool hasMore = true;
 
   List<dynamic> transactions = [];
-  String? lastDocId;
 
   @override
   void initState() {
@@ -36,66 +33,58 @@ class _ElectricityHistoryScreenState extends State<ElectricityHistoryScreen> {
   }
 
   Future<void> _loadHistory({bool initial = false}) async {
-    if (initial) {
-      setState(() {
-        loading = true;
-        hasMore = true;
-        lastDocId = null;
-      });
-    } else {
-      if (loadingMore || !hasMore) return;
-      setState(() => loadingMore = true);
-    }
+    // The unified transaction-history endpoint returns the complete list.
+    // It does not support cursor pagination, so fetch once on load/refresh.
+    if (!initial || !mounted) return;
 
-    final userId = FirebaseAuth.instance.currentUser?.uid;
-    if (userId == null) {
+    setState(() => loading = true);
+
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) {
+      if (!mounted) return;
       setState(() {
+        transactions = [];
         loading = false;
-        loadingMore = false;
       });
       return;
     }
 
-    final url = Uri.parse(
-      ApiConfig.api(
-        "/transaction-history?userId=$userId${lastDocId != null ? "&cursor=$lastDocId" : ""}",
-      ),
-    );
+    final url = Uri.parse(ApiConfig.api("/transaction-history"));
 
     try {
-      final response = await http.get(url);
-      final data = jsonDecode(response.body);
+      final token = await user.getIdToken();
+      if (token == null || token.isEmpty) {
+        if (!mounted) return;
+        setState(() => loading = false);
+        return;
+      }
 
-      if (data["status"] == true) {
-        final List<dynamic> newItems = data["data"];
+      final response = await http.get(
+        url,
+        headers: {
+          'Accept': 'application/json',
+          'Authorization': 'Bearer $token',
+        },
+      ).timeout(const Duration(seconds: 12));
 
+      final decoded = jsonDecode(response.body);
+      if (response.statusCode >= 200 &&
+          response.statusCode < 300 &&
+          decoded is Map &&
+          decoded["status"] == true &&
+          decoded["data"] is List) {
+        if (!mounted) return;
         setState(() {
-          if (initial) {
-            transactions = newItems;
-          } else {
-            transactions.addAll(newItems);
-          }
-
-          if (newItems.isEmpty) {
-            hasMore = false;
-          } else {
-            lastDocId = newItems.last["id"];
-          }
-
+          transactions = List<dynamic>.from(decoded["data"] as List);
           loading = false;
-          loadingMore = false;
         });
       } else {
-        setState(() {
-          loading = false;
-          loadingMore = false;
-        });
+        if (!mounted) return;
+        setState(() => loading = false);
       }
     } catch (e) {
-      setState(() {
-        loading = false;
-        loadingMore = false;
-      });
+      if (!mounted) return;
+      setState(() => loading = false);
     }
   }
 
@@ -484,20 +473,23 @@ class _ElectricityHistoryScreenState extends State<ElectricityHistoryScreen> {
             padding: const EdgeInsets.all(24),
             child: loading
                 ? const Center(child: CircularProgressIndicator())
-                : ListView.separated(
-                    itemCount: transactions.length + (hasMore ? 1 : 0),
+                : transactions.isEmpty
+                    ? ListView(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        children: const [
+                          Padding(
+                            padding: EdgeInsets.only(top: 48),
+                            child: Center(
+                              child: Text("No electricity transactions found"),
+                            ),
+                          ),
+                        ],
+                      )
+                    : ListView.separated(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    itemCount: transactions.length,
                     separatorBuilder: (_, _) => const SizedBox(height: 12),
                     itemBuilder: (_, i) {
-                      if (i == transactions.length) {
-                        _loadHistory(initial: false);
-                        return const Center(
-                          child: Padding(
-                            padding: EdgeInsets.all(16),
-                            child: CircularProgressIndicator(),
-                          ),
-                        );
-                      }
-
                       final t = transactions[i] as Map<String, dynamic>;
 
                       final amount = t["amount"]?.toString() ?? "0";

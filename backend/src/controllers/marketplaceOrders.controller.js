@@ -3,7 +3,7 @@
 const admin = require('firebase-admin');
 const crypto = require('crypto');
 const { verifyTransactionPin } = require('../services/transactionPin.service');
-const { sendMarketplaceOrderNotifications, sendMarketplaceOrderStatusNotification } = require('../services/marketplaceOrderNotification.service');
+const { sendMarketplaceOrderNotifications, sendMarketplaceOrderStatusNotification, sendMarketplaceSellerCancellationNotification } = require('../services/marketplaceOrderNotification.service');
 const FeeEngine = require('../../core/fees/fee_engine');
 const foodMerchantPayout = require('../services/foodMerchantPayout.service');
 const db = admin.firestore();
@@ -52,6 +52,187 @@ function checkoutAggregate(sellerOrders) {
 
 function projectedSellerOrders(snap, changedOrderId, patch) {
   return snap.docs.map((doc) => ({ id: doc.id, ...(doc.data() || {}), ...(doc.id === changedOrderId ? patch : {}) }));
+}
+
+// Orders created before stockReservations was introduced are supported by
+// falling back to their immutable checkout item lines. Only products that
+// still have a finite stockQuantity are restored.
+function stockReservationsForOrder(order) {
+  const sourceRows = Array.isArray(order?.stockReservations)
+    ? order.stockReservations
+    : (Array.isArray(order?.items) ? order.items : []);
+  const combined = new Map();
+  for (const row of sourceRows) {
+    const productId = clean(row?.productId, 180);
+    const source = clean(row?.source || 'marketplace', 30).toLowerCase() === 'food' ? 'food' : 'marketplace';
+    const quantity = Number(row?.quantity);
+    if (!productId || !Number.isInteger(quantity) || quantity < 1 || quantity > 1500) continue;
+    const key = `${source}:${productId}`;
+    const previous = combined.get(key);
+    combined.set(key, { productId, source, quantity: (previous?.quantity || 0) + quantity });
+  }
+  return [...combined.values()];
+}
+
+async function cancelOrderInTransaction(tx, { orderRef, order, actorUid, actorRole, reason }) {
+  if (order.paymentStatus !== 'reserved') {
+    throw Object.assign(new Error('PAYMENT_NOT_RESERVED'), { code: 'PAYMENT_NOT_RESERVED' });
+  }
+  const customerUid = clean(order.customerUid || order.userId, 180);
+  const checkoutId = clean(order.checkoutId, 180);
+  if (!customerUid || !checkoutId) {
+    throw Object.assign(new Error('ORDER_LINK_MISSING'), { code: 'ORDER_LINK_MISSING' });
+  }
+
+  const customerWalletRef = db.collection('wallets').doc(customerUid);
+  const checkoutRef = db.collection(CHECKOUTS).doc(checkoutId);
+  const siblingQuery = db.collection(ORDERS).where('checkoutId', '==', checkoutId);
+  const reservations = order.stockRestoredAt ? [] : stockReservationsForOrder(order);
+  const stockRefs = reservations.map((entry) => db.collection(entry.source === 'food' ? 'foodMenu' : PRODUCTS).doc(entry.productId));
+  const [customerWalletSnap, siblingSnap, checkoutSnap, ...stockSnaps] = await Promise.all([
+    tx.get(customerWalletRef),
+    tx.get(siblingQuery),
+    tx.get(checkoutRef),
+    ...stockRefs.map((ref) => tx.get(ref)),
+  ]);
+  if (!customerWalletSnap.exists) {
+    throw Object.assign(new Error('CUSTOMER_WALLET_NOT_FOUND'), { code: 'CUSTOMER_WALLET_NOT_FOUND' });
+  }
+
+  const customerWallet = customerWalletSnap.data() || {};
+  const balanceKobo = moneyKobo(customerWallet.balance ?? 0);
+  const refundKobo = moneyKobo(order.total ?? order.subtotal);
+  if (balanceKobo === null || refundKobo === null || refundKobo <= 0) {
+    throw Object.assign(new Error('REFUND_AMOUNT_INVALID'), { code: 'REFUND_AMOUNT_INVALID' });
+  }
+  const transactions = Array.isArray(customerWallet.transactions) ? customerWallet.transactions : [];
+  const debitId = `${checkoutId}_debit`;
+  const debitEntry = transactions.find((entry) => entry && String(entry.id || '') === debitId);
+  if (!debitEntry) {
+    throw Object.assign(new Error('CUSTOMER_DEBIT_NOT_FOUND'), { code: 'CUSTOMER_DEBIT_NOT_FOUND' });
+  }
+  const debitAmountKobo = moneyKobo(debitEntry.amount ?? 0);
+  if (debitAmountKobo === null || debitAmountKobo < refundKobo) {
+    throw Object.assign(new Error('REFUND_AMOUNT_INVALID'), { code: 'REFUND_AMOUNT_INVALID' });
+  }
+
+  const now = FV.serverTimestamp();
+  const refundId = `${orderRef.id}_refund`;
+  const hasRefund = transactions.some((entry) => entry && String(entry.id || '') === refundId);
+  const cancellationProjection = { status: 'cancelled', paymentStatus: 'refunded' };
+  const postCancelAggregate = checkoutAggregate(projectedSellerOrders(siblingSnap, orderRef.id, cancellationProjection));
+  const walletPatch = { updatedAt: now };
+  if (!hasRefund) {
+    walletPatch.balance = naira(balanceKobo + refundKobo);
+    walletPatch.transactions = [
+      ...transactions.map((entry) => {
+        if (!entry || String(entry.id || '') !== debitId) return entry;
+        const originalKobo = moneyKobo(entry.amount ?? 0);
+        return {
+          ...entry,
+          amount: naira(Math.max(0, (originalKobo || 0) - refundKobo)),
+          status: postCancelAggregate.activeSellerCount === 0 ? 'completed' : 'reserved',
+          paymentStatus: postCancelAggregate.paymentStatus,
+          updatedAt: new Date().toISOString(),
+        };
+      }),
+      {
+        id: refundId,
+        type: 'credit',
+        category: 'marketplace_order_refund',
+        amount: naira(refundKobo),
+        description: `Refund for cancelled marketplace order ${orderRef.id}`,
+        reference: orderRef.id,
+        checkoutId,
+        status: 'completed',
+        createdAt: new Date().toISOString(),
+      },
+    ];
+  }
+  tx.update(customerWalletRef, walletPatch);
+
+  let restoredProducts = 0;
+  let restoredUnits = 0;
+  let skippedProducts = 0;
+  if (!order.stockRestoredAt) {
+    for (let i = 0; i < reservations.length; i++) {
+      const reservation = reservations[i];
+      const productSnap = stockSnaps[i];
+      if (!productSnap?.exists) {
+        skippedProducts++;
+        continue;
+      }
+      const product = productSnap.data() || {};
+      if (product.stockQuantity === null || product.stockQuantity === undefined) {
+        // A product without a finite stockQuantity is treated as unlimited.
+        skippedProducts++;
+        continue;
+      }
+      const currentStock = Number(product.stockQuantity);
+      if (!Number.isSafeInteger(currentStock) || currentStock < 0) {
+        throw Object.assign(new Error('STOCK_RESTORATION_INVALID'), { code: 'STOCK_RESTORATION_INVALID' });
+      }
+      const nextStock = currentStock + reservation.quantity;
+      if (!Number.isSafeInteger(nextStock)) {
+        throw Object.assign(new Error('STOCK_RESTORATION_INVALID'), { code: 'STOCK_RESTORATION_INVALID' });
+      }
+      tx.update(stockRefs[i], { stockQuantity: nextStock, inStock: nextStock > 0, updatedAt: now });
+      restoredProducts++;
+      restoredUnits += reservation.quantity;
+    }
+  }
+
+  const cancellationPatch = {
+    status: 'cancelled',
+    deliveryStatus: 'cancelled',
+    paymentStatus: 'refunded',
+    refundedAt: now,
+    refundAmount: naira(refundKobo),
+    updatedAt: now,
+    stockRestoredAt: order.stockRestoredAt || now,
+    stockRestoredProducts: order.stockRestoredAt ? Number(order.stockRestoredProducts || 0) : restoredProducts,
+    stockRestoredUnits: order.stockRestoredAt ? Number(order.stockRestoredUnits || 0) : restoredUnits,
+    stockRestoreSkippedProducts: order.stockRestoredAt ? Number(order.stockRestoreSkippedProducts || 0) : skippedProducts,
+    statusHistory: FV.arrayUnion({
+      status: 'cancelled',
+      actorUid,
+      actorRole,
+      at: new Date().toISOString(),
+      note: reason || null,
+    }),
+  };
+  tx.update(orderRef, cancellationPatch);
+
+  if (checkoutSnap.exists) {
+    const aggregate = checkoutAggregate(projectedSellerOrders(siblingSnap, orderRef.id, cancellationPatch));
+    const previousCheckout = checkoutSnap.data() || {};
+    if (aggregate.status !== previousCheckout.status || aggregate.paymentStatus !== previousCheckout.paymentStatus) {
+      tx.update(checkoutRef, {
+        ...aggregate,
+        updatedAt: now,
+        statusHistory: FV.arrayUnion({
+          status: aggregate.status,
+          paymentStatus: aggregate.paymentStatus,
+          actorUid,
+          at: new Date().toISOString(),
+          sourceOrderId: orderRef.id,
+        }),
+      });
+    }
+  }
+
+  return {
+    unchanged: false,
+    orderId: orderRef.id,
+    orderStatus: 'cancelled',
+    paymentStatus: 'refunded',
+    refundAmount: naira(refundKobo),
+    stockRestoredProducts: restoredProducts,
+    stockRestoredUnits: restoredUnits,
+    stockRestoreSkippedProducts: skippedProducts,
+    settlementReleased: false,
+    checkoutStatus: checkoutSnap.exists ? postCancelAggregate.status : null,
+  };
 }
 
 async function createCheckout(req, res) {
@@ -164,8 +345,10 @@ async function createCheckout(req, res) {
         const line = { productId: snap.id, source: entry.source, name: clean(p.name, 140), imageUrl: clean(p.imageUrl || p.image || p.images?.[0], 1000), category, categoryName: clean(p.categoryName || category, 100), quantity, unitPrice: naira(unitKobo), lineTotal: naira(lineTotalKobo), sellerUid, storefrontId, storeName: clean(p.storeName || p.restaurantName || 'GiftPay Seller', 120) };
         allLines.push(line);
         const groupKey = `${sellerUid}:${storefrontId}`;
-        if (!sellerGroups.has(groupKey)) sellerGroups.set(groupKey, { sellerUid, storefrontId, category, lines: [] });
-        sellerGroups.get(groupKey).lines.push(line);
+        if (!sellerGroups.has(groupKey)) sellerGroups.set(groupKey, { sellerUid, storefrontId, category, lines: [], stockReservations: [] });
+        const sellerGroup = sellerGroups.get(groupKey);
+        sellerGroup.lines.push(line);
+        if (stock !== null) sellerGroup.stockReservations.push({ productId: snap.id, source: entry.source, quantity });
       }
       if (sellerGroups.size > 20) throw Object.assign(new Error('TOO_MANY_SELLERS'), { code: 'TOO_MANY_SELLERS' });
       const sellerGroupsList = [...sellerGroups.values()];
@@ -243,6 +426,9 @@ async function createCheckout(req, res) {
           category: lines[0]?.category || null,
           categoryName: lines[0]?.categoryName || lines[0]?.category || null,
           storeName: lines[0]?.storeName || 'GiftPay Seller', items: lines,
+          // Records exactly which finite stock quantities this checkout reserved.
+          stockReservations: Array.isArray(entry.stockReservations) ? entry.stockReservations : [],
+          stockRestoredAt: null,
           subtotal: naira(sellerSubtotal), deliveryFee: naira(entry.deliveryFeeKobo), total: naira(sellerTotal),
           currency: 'NGN', deliveryAddress: address, phone, notes: notes || null,
           status: 'pending', paymentStatus: 'reserved', deliveryStatus: 'awaiting_seller',
@@ -288,7 +474,7 @@ async function listCustomerOrders(req, res) {
       db.collection(ORDERS).where('customerUid', '==', uid).limit(200).get(),
       db.collection(CHECKOUTS).where('customerUid', '==', uid).limit(100).get(),
     ]);
-    const orders = snap.docs.map((d) => { const row = { id: d.id, ...d.data() }; delete row.deliveryCodeHash; return row; }).sort((a,b) => {
+    const orders = snap.docs.map((d) => { const row = { id: d.id, ...d.data() }; delete row.deliveryCodeHash; delete row.stockReservations; delete row.deliveryCodeAttempts; delete row.deliveryCodeLockedUntil; return row; }).sort((a,b) => {
       const time = (v) => v?.toMillis ? v.toMillis() : (v?._seconds ? v._seconds * 1000 : (Date.parse(v) || 0));
       return time(b.createdAt) - time(a.createdAt);
     });
@@ -298,6 +484,48 @@ async function listCustomerOrders(req, res) {
     });
     return res.json({ status: true, orders, checkouts });
   } catch (e) { console.error('Marketplace customer orders:', e.message || e); return fail(res, 500, 'Unable to load marketplace orders'); }
+}
+
+async function getCustomerCheckoutReceipt(req, res) {
+  const uid = uidOf(req);
+  if (!uid) return fail(res, 401, 'Authentication required');
+  const checkoutId = clean(req.params.checkoutId, 180);
+  if (!checkoutId) return fail(res, 400, 'Checkout reference is required');
+
+  try {
+    const checkoutRef = db.collection(CHECKOUTS).doc(checkoutId);
+    const checkoutSnap = await checkoutRef.get();
+    if (!checkoutSnap.exists) return fail(res, 404, 'Marketplace receipt not found');
+
+    const checkout = checkoutSnap.data() || {};
+    if (clean(checkout.customerUid || checkout.userId, 180) !== uid) {
+      return fail(res, 404, 'Marketplace receipt not found');
+    }
+
+    const sellerOrderIds = Array.isArray(checkout.sellerOrderIds)
+      ? checkout.sellerOrderIds.map((id) => clean(id, 180)).filter(Boolean)
+      : [];
+    const orderSnaps = await Promise.all(
+      sellerOrderIds.map((id) => db.collection(ORDERS).doc(id).get())
+    );
+    const orders = orderSnaps.filter((snap) => snap.exists).map((snap) => {
+      const row = { id: snap.id, ...(snap.data() || {}) };
+      delete row.deliveryCodeHash;
+      delete row.stockReservations;
+      delete row.deliveryCodeAttempts;
+      delete row.deliveryCodeLockedUntil;
+      return row;
+    });
+
+    return res.json({
+      status: true,
+      checkout: { id: checkoutSnap.id, ...checkout },
+      orders,
+    });
+  } catch (error) {
+    console.error('Marketplace checkout receipt:', error.message || error);
+    return fail(res, 500, 'Unable to load this marketplace receipt');
+  }
 }
 
 async function listSellerOrders(req, res) {
@@ -325,7 +553,7 @@ async function listSellerOrders(req, res) {
     ]);
     const unique = new Map();
     for (const doc of [...bySeller.docs, ...byMerchant.docs]) unique.set(doc.id, { id: doc.id, ...doc.data() });
-    let rows = [...unique.values()].map((row) => { const safe = { ...row }; delete safe.deliveryCodeHash; return safe; });
+    let rows = [...unique.values()].map((row) => { const safe = { ...row }; delete safe.deliveryCodeHash; delete safe.stockReservations; delete safe.deliveryCodeAttempts; delete safe.deliveryCodeLockedUntil; return safe; });
     if (storefrontId) {
       const exact = rows.filter((row) => clean(row.storefrontId, 180) === storefrontId);
       // Older/imported listings sometimes have a generated legacy storefront
@@ -353,8 +581,8 @@ async function updateSellerOrder(req, res) {
   const trackingNumber = clean(req.body?.trackingNumber, 100);
   const courierName = clean(req.body?.courierName, 100);
   const deliveryNote = clean(req.body?.deliveryNote, 500);
-  if (status === 'shipped' && !deliveryNote && !trackingNumber && !courierName) {
-    return fail(res, 400, 'Add a courier, tracking number or delivery note before dispatch');
+  if (status === 'shipped' && !deliveryNote && !courierName) {
+    return fail(res, 400, 'Add a courier or delivery note before dispatch');
   }
   try {
     const requestedStorefrontId = clean(req.body?.storefrontId, 180);
@@ -381,64 +609,37 @@ async function updateSellerOrder(req, res) {
       if (current === status) return { unchanged: true, orderId: ref.id, orderStatus: current, paymentStatus: order.paymentStatus };
       const transitions = { pending: ['processing', 'cancelled'], placed: ['processing', 'cancelled'], processing: ['ready_for_pickup', 'shipped', 'cancelled'], ready_for_pickup: ['shipped', 'cancelled'], shipped: ['delivered_pending_confirmation'], delivered_pending_confirmation: [], delivered: [], cancelled: [] };
       if (!(transitions[current] || []).includes(status)) throw Object.assign(new Error('INVALID_TRANSITION'), { code: 'INVALID_TRANSITION', current });
+      if (status === 'cancelled') {
+        return cancelOrderInTransaction(tx, {
+          orderRef: ref,
+          order,
+          actorUid: uid,
+          actorRole: 'seller',
+          reason: deliveryNote || 'Seller cancelled the order',
+        });
+      }
+
       const now = FV.serverTimestamp();
+      const effectiveTrackingNumber = status === 'shipped'
+        ? (clean(order.trackingNumber, 100) || trackingNumber || `GP-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(5).toString('hex').toUpperCase()}`)
+        : (clean(order.trackingNumber, 100) || trackingNumber);
       const checkoutRef = db.collection(CHECKOUTS).doc(clean(order.checkoutId, 180));
       const siblingQuery = db.collection(ORDERS).where('checkoutId', '==', clean(order.checkoutId, 180));
       const [siblingSnap, checkoutSnap] = await Promise.all([tx.get(siblingQuery), tx.get(checkoutRef)]);
       const patch = {
         status, deliveryStatus: status, updatedAt: now,
-        statusHistory: FV.arrayUnion({ status, actorUid: uid, at: new Date().toISOString(), note: deliveryNote || null }),
-        ...(trackingNumber ? { trackingNumber } : {}),
+        statusHistory: FV.arrayUnion({
+          status,
+          actorUid: uid,
+          actorRole: 'seller',
+          at: new Date().toISOString(),
+          note: deliveryNote || (status === 'shipped' ? `GiftPay tracking reference ${effectiveTrackingNumber} generated` : null),
+        }),
+        ...(status === 'shipped' && effectiveTrackingNumber ? { trackingNumber: effectiveTrackingNumber } : {}),
         ...(courierName ? { courierName } : {}),
         ...(deliveryNote ? { deliveryNote } : {}),
         ...(status === 'delivered_pending_confirmation' ? { deliveryConfirmationRequired: true } : {}),
       };
-
-      if (status === 'cancelled') {
-        if (order.paymentStatus !== 'reserved') throw Object.assign(new Error('PAYMENT_NOT_RESERVED'), { code: 'PAYMENT_NOT_RESERVED' });
-        const customerUid = clean(order.customerUid || order.userId, 180);
-        if (!customerUid) throw Object.assign(new Error('CUSTOMER_UID_MISSING'), { code: 'CUSTOMER_UID_MISSING' });
-        const customerWalletRef = db.collection('wallets').doc(customerUid);
-        const customerWalletSnap = await tx.get(customerWalletRef);
-        if (!customerWalletSnap.exists) throw Object.assign(new Error('CUSTOMER_WALLET_NOT_FOUND'), { code: 'CUSTOMER_WALLET_NOT_FOUND' });
-        const customerWallet = customerWalletSnap.data() || {};
-        const balanceKobo = moneyKobo(customerWallet.balance ?? 0);
-        const refundKobo = moneyKobo(order.total ?? order.subtotal);
-        if (balanceKobo === null || refundKobo === null || refundKobo <= 0) throw Object.assign(new Error('REFUND_AMOUNT_INVALID'), { code: 'REFUND_AMOUNT_INVALID' });
-        const transactions = Array.isArray(customerWallet.transactions) ? customerWallet.transactions : [];
-        const debitId = `${order.checkoutId}_debit`;
-        const debitEntry = transactions.find((entry) => entry && String(entry.id || '') === debitId);
-        if (!debitEntry) throw Object.assign(new Error('CUSTOMER_DEBIT_NOT_FOUND'), { code: 'CUSTOMER_DEBIT_NOT_FOUND' });
-        const debitAmountKobo = moneyKobo(debitEntry.amount ?? 0);
-        if (debitAmountKobo === null || debitAmountKobo < refundKobo) {
-          throw Object.assign(new Error('REFUND_AMOUNT_INVALID'), { code: 'REFUND_AMOUNT_INVALID' });
-        }
-        const refundId = `${ref.id}_refund`;
-        const hasRefund = transactions.some((entry) => entry && String(entry.id || '') === refundId);
-        const walletPatch = { updatedAt: now };
-        if (!hasRefund) {
-          walletPatch.balance = naira(balanceKobo + refundKobo);
-          const postCancelAggregate = checkoutAggregate(projectedSellerOrders(siblingSnap, ref.id, { status: 'cancelled', paymentStatus: 'refunded' }));
-          walletPatch.transactions = [
-            ...transactions.map((entry) => {
-              if (!entry || String(entry.id || '') !== debitId) return entry;
-              const originalKobo = moneyKobo(entry.amount ?? 0);
-              return {
-                ...entry,
-                amount: naira(Math.max(0, (originalKobo || 0) - refundKobo)),
-                status: postCancelAggregate.activeSellerCount === 0 ? 'completed' : 'reserved',
-                paymentStatus: postCancelAggregate.paymentStatus,
-                updatedAt: new Date().toISOString(),
-              };
-            }),
-            { id: refundId, type: 'credit', category: 'marketplace_order_refund', amount: naira(refundKobo), description: `Refund for cancelled marketplace order ${ref.id}`, reference: ref.id, checkoutId: order.checkoutId || null, status: 'completed', createdAt: new Date().toISOString() },
-          ];
-        }
-        tx.update(customerWalletRef, walletPatch);
-        patch.paymentStatus = 'refunded';
-        patch.refundedAt = now;
-        patch.refundAmount = naira(refundKobo);
-      }
       tx.update(ref, patch);
       if (checkoutSnap.exists) {
         const aggregate = checkoutAggregate(projectedSellerOrders(siblingSnap, ref.id, patch));
@@ -451,7 +652,7 @@ async function updateSellerOrder(req, res) {
           });
         }
       }
-      return { unchanged: false, orderId: ref.id, orderStatus: status, paymentStatus: patch.paymentStatus || order.paymentStatus, refundAmount: patch.refundAmount || null, settlementReleased: false, checkoutStatus: checkoutSnap.exists ? checkoutAggregate(projectedSellerOrders(siblingSnap, ref.id, patch)).status : null };
+      return { unchanged: false, orderId: ref.id, orderStatus: status, paymentStatus: order.paymentStatus, refundAmount: null, settlementReleased: false, checkoutStatus: checkoutSnap.exists ? checkoutAggregate(projectedSellerOrders(siblingSnap, ref.id, patch)).status : null };
     });
     if (!result.unchanged) {
       db.collection(ORDERS).doc(result.orderId).get().then((orderSnap) => {
@@ -459,7 +660,7 @@ async function updateSellerOrder(req, res) {
         return sendMarketplaceOrderStatusNotification({ userId: clean(order.customerUid || order.userId, 180), order, status, checkoutStatus: result.checkoutStatus });
       }).catch((notificationError) => console.error('[Marketplace order status] Notification failed:', notificationError.message || notificationError));
     }
-    return res.json({ status: true, message: result.unchanged ? 'Order status is already set' : status === 'cancelled' ? 'Order cancelled and customer wallet reservation refunded' : 'Seller order updated', ...result });
+    return res.json({ status: true, message: result.unchanged ? 'Order status is already set' : status === 'cancelled' ? (result.stockRestoreSkippedProducts > 0 ? 'Order cancelled and customer refunded; some stock entries need manual review' : 'Order cancelled, customer refunded and reserved stock restored') : 'Seller order updated', ...result });
   } catch (e) {
     if (e.code === 'ORDER_NOT_FOUND') return fail(res, 404, 'Order not found');
     if (e.code === 'INVALID_TRANSITION') return fail(res, 409, `Cannot change order from ${e.current} to ${status}`);
@@ -467,8 +668,73 @@ async function updateSellerOrder(req, res) {
     if (e.code === 'CUSTOMER_WALLET_NOT_FOUND') return fail(res, 409, 'Customer wallet was not found; refund was not completed');
     if (e.code === 'CUSTOMER_DEBIT_NOT_FOUND') return fail(res, 409, 'The original checkout debit was not found; refund was not completed');
     if (e.code === 'REFUND_AMOUNT_INVALID') return fail(res, 409, 'Order refund amount or customer wallet balance is invalid');
+    if (e.code === 'ORDER_LINK_MISSING') return fail(res, 409, 'Order customer or checkout reference is missing');
+    if (e.code === 'STOCK_RESTORATION_INVALID') return fail(res, 409, 'Product stock could not be restored safely; support review is required');
     console.error('Marketplace seller order update:', e.message || e);
     return fail(res, 500, 'Unable to update this order');
+  }
+}
+
+async function cancelCustomerOrder(req, res) {
+  const uid = uidOf(req);
+  if (!uid) return fail(res, 401, 'Authentication required');
+  const orderId = clean(req.params.orderId, 180);
+  if (!orderId) return fail(res, 400, 'Order ID is required');
+  try {
+    const orderRef = db.collection(ORDERS).doc(orderId);
+    const result = await db.runTransaction(async (tx) => {
+      const orderSnap = await tx.get(orderRef);
+      if (!orderSnap.exists) throw Object.assign(new Error('ORDER_NOT_FOUND'), { code: 'ORDER_NOT_FOUND' });
+      const order = orderSnap.data() || {};
+      if (clean(order.customerUid || order.userId, 180) !== uid) {
+        throw Object.assign(new Error('ORDER_NOT_FOUND'), { code: 'ORDER_NOT_FOUND' });
+      }
+      if (order.status === 'cancelled' && order.paymentStatus === 'refunded') {
+        return {
+          unchanged: true,
+          orderId: orderRef.id,
+          orderStatus: 'cancelled',
+          paymentStatus: 'refunded',
+          refundAmount: Number(order.refundAmount || 0),
+          stockRestoredProducts: Number(order.stockRestoredProducts || 0),
+          stockRestoredUnits: Number(order.stockRestoredUnits || 0),
+          checkoutStatus: null,
+        };
+      }
+      if (!['pending', 'placed'].includes(String(order.status || '').toLowerCase())) {
+        throw Object.assign(new Error('CUSTOMER_CANCELLATION_NOT_ALLOWED'), { code: 'CUSTOMER_CANCELLATION_NOT_ALLOWED' });
+      }
+      return cancelOrderInTransaction(tx, {
+        orderRef,
+        order,
+        actorUid: uid,
+        actorRole: 'customer',
+        reason: clean(req.body?.reason || 'Customer requested cancellation', 300),
+      });
+    });
+
+    if (!result.unchanged) {
+      const orderSnap = await orderRef.get();
+      const order = orderSnap.exists ? orderSnap.data() || {} : {};
+      const sellerUid = clean(order.sellerUid || order.merchantUid, 180);
+      if (sellerUid) {
+        // Seller notifications are best-effort and never affect the refund transaction.
+        sendMarketplaceSellerCancellationNotification({ sellerUid, order: { ...order, id: result.orderId } })
+          .catch((notificationError) => console.error('[Marketplace customer cancellation] Seller notification failed:', notificationError.message || notificationError));
+      }
+    }
+    return res.json({ status: true, message: result.unchanged ? 'This order was already cancelled and refunded' : (result.stockRestoreSkippedProducts > 0 ? 'Order cancelled and wallet refunded; some stock entries need seller review' : 'Order cancelled, your wallet has been refunded and reserved stock restored'), ...result });
+  } catch (e) {
+    if (e.code === 'ORDER_NOT_FOUND') return fail(res, 404, 'Order not found');
+    if (e.code === 'CUSTOMER_CANCELLATION_NOT_ALLOWED') return fail(res, 409, 'You can only cancel an order before the seller accepts it');
+    if (e.code === 'PAYMENT_NOT_RESERVED') return fail(res, 409, 'Order payment is not in a refundable reserved state');
+    if (e.code === 'CUSTOMER_WALLET_NOT_FOUND') return fail(res, 409, 'Customer wallet was not found; refund was not completed');
+    if (e.code === 'CUSTOMER_DEBIT_NOT_FOUND') return fail(res, 409, 'The original checkout debit was not found; refund was not completed');
+    if (e.code === 'REFUND_AMOUNT_INVALID') return fail(res, 409, 'Order refund amount or customer wallet balance is invalid');
+    if (e.code === 'ORDER_LINK_MISSING') return fail(res, 409, 'Order customer or checkout reference is missing');
+    if (e.code === 'STOCK_RESTORATION_INVALID') return fail(res, 409, 'Product stock could not be restored safely; support review is required');
+    console.error('Marketplace customer cancellation:', e.message || e);
+    return fail(res, 500, 'Unable to cancel this marketplace order');
   }
 }
 
@@ -483,8 +749,8 @@ async function getCustomerDeliveryCode(req, res) {
     if (!snap.exists) return fail(res, 404, 'Order not found');
     const order = snap.data() || {};
     if (clean(order.customerUid || order.userId, 180) !== uid) return fail(res, 403, 'Access denied');
-    if (!['pending', 'processing', 'ready_for_pickup', 'shipped', 'delivered_pending_confirmation'].includes(String(order.status || '')) || order.paymentStatus !== 'reserved') {
-      return fail(res, 409, 'The delivery code is available only while this order is active and payment is reserved');
+    if (String(order.status || '') !== 'delivered_pending_confirmation' || order.paymentStatus !== 'reserved') {
+      return fail(res, 409, 'The delivery code becomes available after the seller marks the order as delivered, pending your confirmation');
     }
     const { code, codeHash } = deriveDeliveryCode(orderId);
     const stored = String(order.deliveryCodeHash || '');
@@ -501,21 +767,47 @@ async function getCustomerDeliveryCode(req, res) {
   }
 }
 
-async function confirmCustomerDelivery(req, res) {
+async function confirmSellerDelivery(req, res) {
   const uid = uidOf(req);
   const suppliedCode = clean(req.body?.deliveryCode, 6);
   if (!/^\d{6}$/.test(suppliedCode)) return fail(res, 400, 'Enter the six-digit delivery code', 'DELIVERY_CODE_REQUIRED');
   if (!uid) return fail(res, 401, 'Authentication required');
   const orderId = clean(req.params.orderId, 180);
+  const requestedStorefrontId = clean(req.body?.storefrontId, 180);
   if (!orderId) return fail(res, 400, 'Order ID is required');
+  if (!requestedStorefrontId) return fail(res, 400, 'Storefront ID is required');
   try {
+    let requestedCategory = '';
+    if (!requestedStorefrontId.startsWith('legacy_')) {
+      const storeSnap = await db.collection(STOREFRONTS).doc(requestedStorefrontId).get();
+      const store = storeSnap.exists ? storeSnap.data() || {} : {};
+      if (!storeSnap.exists || store.merchantUid !== uid || store.status !== 'approved' || store.isActive === false) {
+        return fail(res, 403, 'Approved storefront access required');
+      }
+      requestedCategory = clean(store.category, 60);
+    } else {
+      const sellerSnap = await db.collection(SELLERS).doc(uid).get();
+      const seller = sellerSnap.exists ? sellerSnap.data() || {} : {};
+      if (!sellerSnap.exists || seller.status !== 'approved' || seller.isActive === false) {
+        return fail(res, 403, 'Approved storefront access required');
+      }
+      requestedCategory = clean(seller.businessCategory || 'food', 60);
+    }
+
     const orderRef = db.collection(ORDERS).doc(orderId);
     const result = await db.runTransaction(async (tx) => {
       const orderSnap = await tx.get(orderRef);
-      if (!orderSnap.exists || clean(orderSnap.data()?.customerUid || orderSnap.data()?.userId, 180) !== uid) {
+      if (!orderSnap.exists) {
         throw Object.assign(new Error('ORDER_NOT_FOUND'), { code: 'ORDER_NOT_FOUND' });
       }
       const order = orderSnap.data() || {};
+      const orderSellerUid = clean(order.sellerUid || order.merchantUid, 180);
+      const orderStorefrontId = clean(order.storefrontId, 180);
+      const belongsToStorefront = orderStorefrontId === requestedStorefrontId ||
+        (orderStorefrontId.startsWith('legacy_') && requestedCategory && clean(order.category, 60) === requestedCategory);
+      if (orderSellerUid !== uid || !belongsToStorefront) {
+        throw Object.assign(new Error('ORDER_NOT_FOUND'), { code: 'ORDER_NOT_FOUND' });
+      }
       if (order.status === 'delivered' && order.paymentStatus === 'captured') {
         const alreadySettled = ['credited_to_wallet', 'settled'].includes(String(order.settlementStatus || ''));
         const foodOrder = String(order.category || '').toLowerCase() === 'food' || (Array.isArray(order.items) && order.items.some((item) => item?.source === 'food'));
@@ -532,12 +824,37 @@ async function confirmCustomerDelivery(req, res) {
       if (order.status !== 'delivered_pending_confirmation' || order.paymentStatus !== 'reserved') {
         throw Object.assign(new Error('DELIVERY_NOT_AWAITING_CONFIRMATION'), { code: 'DELIVERY_NOT_AWAITING_CONFIRMATION' });
       }
+      const nowMs = Date.now();
+      const lockedUntilMs = order.deliveryCodeLockedUntil?.toMillis
+        ? order.deliveryCodeLockedUntil.toMillis()
+        : (Date.parse(order.deliveryCodeLockedUntil || '') || 0);
+      if (lockedUntilMs > nowMs) {
+        return { deliveryCodeLocked: true, retryAfterSeconds: Math.max(1, Math.ceil((lockedUntilMs - nowMs) / 1000)) };
+      }
+
       const suppliedHash = hash(suppliedCode);
       const expectedHash = String(order.deliveryCodeHash || '');
       const suppliedBuffer = Buffer.from(suppliedHash, 'hex');
       const expectedBuffer = Buffer.from(expectedHash, 'hex');
-      if (!/^[a-f0-9]{64}$/i.test(expectedHash) || suppliedBuffer.length !== expectedBuffer.length || !crypto.timingSafeEqual(suppliedBuffer, expectedBuffer)) {
-        throw Object.assign(new Error('INVALID_DELIVERY_CODE'), { code: 'INVALID_DELIVERY_CODE' });
+      const codeMatches = /^[a-f0-9]{64}$/i.test(expectedHash) &&
+        suppliedBuffer.length === expectedBuffer.length &&
+        crypto.timingSafeEqual(suppliedBuffer, expectedBuffer);
+      if (!codeMatches) {
+        const previousAttempts = lockedUntilMs > 0 ? 0 : Math.max(0, Number(order.deliveryCodeAttempts || 0));
+        const attempts = previousAttempts + 1;
+        const shouldLock = attempts >= 5;
+        const lockUntil = shouldLock ? admin.firestore.Timestamp.fromMillis(nowMs + 15 * 60 * 1000) : null;
+        tx.update(orderRef, {
+          deliveryCodeAttempts: attempts,
+          deliveryCodeLockedUntil: lockUntil || FV.delete(),
+          updatedAt: FV.serverTimestamp(),
+        });
+        return {
+          invalidDeliveryCode: true,
+          deliveryCodeLocked: shouldLock,
+          attemptsRemaining: Math.max(0, 5 - attempts),
+          retryAfterSeconds: shouldLock ? 15 * 60 : 0,
+        };
       }
       const sellerUid = clean(order.sellerUid || order.merchantUid, 180);
       if (!sellerUid) throw Object.assign(new Error('SELLER_UID_MISSING'), { code: 'SELLER_UID_MISSING' });
@@ -577,7 +894,7 @@ async function confirmCustomerDelivery(req, res) {
       }) : customerTransactions;
       const now = FV.serverTimestamp();
       const nowIso = new Date().toISOString();
-      const historyEntry = { status: 'delivered', actorUid: uid, at: nowIso, note: 'Customer confirmed delivery' };
+      const historyEntry = { status: 'delivered', actorUid: uid, actorRole: 'seller', at: nowIso, note: 'Seller confirmed handover with the customer delivery code' };
       let settlementPatch;
       let settlementAmount;
       let payoutReference = null;
@@ -633,7 +950,7 @@ async function confirmCustomerDelivery(req, res) {
       if (siblingOrdersFinal) tx.update(customerWalletRef, { transactions: settledCustomerTransactions, updatedAt: now });
       tx.update(orderRef, {
         status: 'delivered', deliveryStatus: 'delivered', paymentStatus: 'captured', deliveredAt: now,
-        deliveryCodeHash: FV.delete(), updatedAt: now, ...settlementPatch,
+        deliveryCodeHash: FV.delete(), deliveryCodeAttempts: FV.delete(), deliveryCodeLockedUntil: FV.delete(), updatedAt: now, ...settlementPatch,
         ...(isFood ? {} : { settlementReleasedAt: now }),
         statusHistory: FV.arrayUnion(historyEntry),
       });
@@ -650,6 +967,13 @@ async function confirmCustomerDelivery(req, res) {
         checkoutStatus: aggregate.status,
       };
     });
+
+    if (result.deliveryCodeLocked) {
+      return res.status(429).json({ status: false, code: 'DELIVERY_CODE_LOCKED', message: 'Too many incorrect delivery codes. Try again after the temporary lock expires.', retryAfterSeconds: result.retryAfterSeconds || 900 });
+    }
+    if (result.invalidDeliveryCode) {
+      return res.status(400).json({ status: false, code: 'INVALID_DELIVERY_CODE', message: 'The delivery code is incorrect. Check the code and try again.', attemptsRemaining: result.attemptsRemaining });
+    }
 
     let payout = null;
     if (result.foodPayout) {
@@ -672,15 +996,17 @@ async function confirmCustomerDelivery(req, res) {
       }
     }
     if (!result.duplicate) {
-      db.collection(ORDERS).doc(result.orderId).get().then((orderSnap) =>
-        sendMarketplaceOrderStatusNotification({ userId: uid, order: orderSnap.data() || {}, status: 'delivered', checkoutStatus: result.checkoutStatus })
-      ).catch((notificationError) => console.error('[Marketplace delivery] Customer notification failed:', notificationError.message || notificationError));
+      db.collection(ORDERS).doc(result.orderId).get().then((orderSnap) => {
+        const deliveredOrder = orderSnap.exists ? orderSnap.data() || {} : {};
+        const customerUid = clean(deliveredOrder.customerUid || deliveredOrder.userId, 180);
+        return sendMarketplaceOrderStatusNotification({ userId: customerUid, order: deliveredOrder, status: 'delivered', checkoutStatus: result.checkoutStatus });
+      }).catch((notificationError) => console.error('[Marketplace delivery] Customer notification failed:', notificationError.message || notificationError));
     }
     return res.json({
       status: true,
       message: result.foodPayout
-        ? (payout?.status === 'SUCCESS' ? 'Delivery confirmed and food merchant earnings credited to the GiftPay wallet' : 'Delivery confirmed; food merchant payout is pending reconciliation')
-        : 'Delivery confirmed and seller earnings credited to the GiftPay wallet',
+        ? (payout?.status === 'SUCCESS' ? 'Delivery verified and food merchant earnings credited to the GiftPay wallet' : 'Delivery verified; food merchant payout is pending reconciliation')
+        : 'Delivery verified and seller earnings credited to the GiftPay wallet',
       ...result,
       ...(payout ? { payout } : {}),
     });
@@ -692,8 +1018,8 @@ async function confirmCustomerDelivery(req, res) {
     if (e.code === 'CUSTOMER_WALLET_NOT_FOUND') return fail(res, 409, 'Customer GiftPay wallet was not found; payment could not be captured');
     if (e.code === 'INVALID_SETTLEMENT_AMOUNT' || e.code === 'SELLER_WALLET_BALANCE_INVALID') return fail(res, 409, 'Order or settlement amounts are invalid; no payout was initiated');
     if (e.code === 'ALREADY_SETTLED') return fail(res, 409, 'This order settlement has already been completed');
-    console.error('Customer delivery confirmation:', e.message || e);
-    return fail(res, 500, 'Unable to confirm delivery and settle this order');
+    console.error('Seller delivery confirmation:', e.message || e);
+    return fail(res, 500, 'Unable to verify delivery and settle this order');
   }
 }
 
@@ -730,4 +1056,4 @@ async function requestSellerPayout(_req, res) {
   return fail(res, 410, 'Separate marketplace payout requests are no longer supported. Marketplace earnings are credited to your GiftPay wallet. Use GiftPay single transfer or bulk transfer to withdraw to your preferred bank account.');
 }
 
-module.exports = { createCheckout, listCustomerOrders, listSellerOrders, updateSellerOrder, getCustomerDeliveryCode, confirmCustomerDelivery, getSellerSettlement, requestSellerPayout };
+module.exports = { createCheckout, listCustomerOrders, getCustomerCheckoutReceipt, listSellerOrders, updateSellerOrder, cancelCustomerOrder, getCustomerDeliveryCode, confirmSellerDelivery, getSellerSettlement, requestSellerPayout };
