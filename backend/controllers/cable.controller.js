@@ -6,7 +6,8 @@ const { vendCableTV } = require("../src/services/clubkonnectCable.service");
 
 exports.walletPayCable = async (req, res) => {
   try {
-    const { userId, cable, packageCode, smartcard, phone, amount } = req.body;
+    const userId = req.user?.uid;
+    const { cable, packageCode, smartcard, phone, amount } = req.body || {};
 
     if (!userId || !cable || !packageCode || !smartcard || !phone || !amount) {
       return res.status(400).json({

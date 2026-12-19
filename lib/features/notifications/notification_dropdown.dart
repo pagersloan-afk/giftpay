@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'notification_center.dart';
+import 'notification_navigation.dart';
 
 Future<void> showNotificationDropdown(BuildContext context) async {
   await showDialog(
@@ -92,13 +93,13 @@ Future<void> showNotificationDropdown(BuildContext context) async {
 
                             return ListTile(
                               dense: true,
-                              onTap: () {
-                                NotificationCenter.I.markRead(n.id);
-                                Navigator.of(context).pop();
-                                Navigator.of(
+                              onTap: () async {
+                                final rootContext = Navigator.of(
                                   context,
                                   rootNavigator: true,
-                                ).pushNamed("/notifications");
+                                ).context;
+                                Navigator.of(context).pop();
+                                await openAppNotification(rootContext, n);
                               },
 
                               leading: Icon(

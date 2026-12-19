@@ -9,6 +9,7 @@ import 'package:http/http.dart' as http;
 // Web-only import (safe)
 import 'package:universal_html/html.dart' as html;
 import 'package:utilityhub/config/api.dart';
+import 'package:utilityhub/features/wallet/transfer/wigets/pin_entry_dialog.dart';
 
 import 'package:utilityhub/core/widgets/app_responsive_layout.dart';
 import 'data_processing_screen.dart';
@@ -249,6 +250,8 @@ class _DataScreenState extends State<DataScreen> {
                   p["PRODUCT_AMOUNT"]?.toString() ??
                   "",
               "priceType": p["priceType"],
+              "validity": p["validity"]?.toString() ??
+                  p["PRODUCT_VALIDITY"]?.toString() ?? "",
               "metadata": p["metadata"] ?? {},
             };
           })
@@ -301,21 +304,47 @@ class _DataScreenState extends State<DataScreen> {
 
     final result = plans.where((p) {
       final name = p["name"]?.toString().toLowerCase() ?? "";
-
+      final validity = p["validity"]?.toString().toLowerCase() ?? "";
       final metadata = p["metadata"];
       final metadataMap = metadata is Map
           ? Map<String, dynamic>.from(metadata)
-          : {};
-
+          : <String, dynamic>{};
       final productCategory =
-          metadataMap["productCategory"]?.toString().toLowerCase() ?? "";
-
+          (metadataMap["productCategory"] ?? metadataMap["category"] ?? "")
+              .toString().toLowerCase();
       final durationUnit =
-          metadataMap["durationUnit"]?.toString().toLowerCase() ?? "";
+          (metadataMap["durationUnit"] ?? metadataMap["validityUnit"] ?? "")
+              .toString().toLowerCase();
+      final combined = "$name $validity $productCategory $durationUnit";
 
-      return name.contains(category) ||
-          productCategory.contains(category) ||
-          durationUnit.contains(category);
+      // ClubKonnect's plan feed does not consistently expose Monnify-style
+      // metadata. Match explicit plan labels first, then use the published
+      // validity text where it is clear. Unknown plans remain in All Plans.
+      switch (category) {
+        case "daily":
+          return RegExp(r'\b(daily|1\s*day|24\s*hours?)\b')
+                  .hasMatch(combined) ||
+              (RegExp(r'\b1\b').hasMatch(validity) &&
+                  (durationUnit.contains("day") || validity.contains("day")));
+        case "weekly":
+          return RegExp(r'\b(weekly|7\s*days?|1\s*week)\b')
+              .hasMatch(combined);
+        case "monthly":
+          return RegExp(r'\b(monthly|28\s*days?|29\s*days?|30\s*days?|31\s*days?|1\s*month)\b')
+              .hasMatch(combined);
+        case "sme":
+          return combined.contains("sme");
+        case "awoof":
+          return combined.contains("awoof") ||
+              combined.contains("bonus") ||
+              combined.contains("promo");
+        case "direct":
+          return combined.contains("direct");
+        default:
+          return name.contains(category) ||
+              productCategory.contains(category) ||
+              durationUnit.contains(category);
+      }
     }).toList();
 
     setState(() {
@@ -332,7 +361,25 @@ class _DataScreenState extends State<DataScreen> {
   // ============================================================
   // WALLET PAYMENT
   // ============================================================
-  Future<void> _payWithWallet() async {
+  Future<void> _handleWalletPayment() async {
+    String enteredPin = "";
+    final pinResult = await showDialog<PinVerificationResult>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => PinEntryDialog(
+        onCompleted: (pin) async {
+          enteredPin = pin;
+          return const PinVerificationResult(status: PinVerificationStatus.success);
+        },
+        onChangeMethod: () {},
+      ),
+    );
+    if (!mounted || pinResult == null || !pinResult.isSuccess ||
+        !RegExp(r'^\d{4}$').hasMatch(enteredPin)) return;
+    await _payWithWallet(enteredPin);
+  }
+
+  Future<void> _payWithWallet(String transactionPin) async {
     if (phoneCtrl.text.trim().isEmpty || selectedPlanId == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text("Select a plan and enter phone number")),
@@ -357,6 +404,10 @@ class _DataScreenState extends State<DataScreen> {
       }
 
       final userId = currentUser.uid;
+      final idToken = await currentUser.getIdToken();
+      if (idToken == null || idToken.isEmpty) {
+        throw Exception("Authentication expired. Please sign in again.");
+      }
       final url = Uri.parse("$baseUrl/api/data/wallet/pay-data");
 
       final selectedPlan = filteredPlans.firstWhere(
@@ -365,9 +416,13 @@ class _DataScreenState extends State<DataScreen> {
 
       final response = await http.post(
         url,
-        headers: {"Content-Type": "application/json"},
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": "Bearer $idToken",
+        },
         body: jsonEncode({
           "userId": userId,
+          "transactionPin": transactionPin,
           "phone": phoneCtrl.text.trim(),
 
           // IMPORTANT:
@@ -432,91 +487,11 @@ class _DataScreenState extends State<DataScreen> {
   // storage is now the Monnify biller code.
   // ============================================================
   Future<void> _payWithCard() async {
-    if (phoneCtrl.text.trim().isEmpty || selectedPlanId == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text("Select a plan and enter phone number")),
-      );
-      return;
-    }
-
-    final selectedPlan = filteredPlans.firstWhere(
-      (p) => p["id"] == selectedPlanId,
-    );
-
-    final amount =
-        double.tryParse(selectedPlan["price"]?.toString() ?? "") ?? 0;
-
-    final amountKobo = (amount * 100).toInt();
-
-    if (amountKobo <= 0) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text("This plan does not have a valid fixed price."),
-        ),
-      );
-      return;
-    }
-
-    // WEB-ONLY PAYSTACK FLOW
-    if (kIsWeb) {
-      html.window.localStorage["dataPhone"] = phoneCtrl.text.trim();
-      html.window.localStorage["dataNetwork"] = selectedNetworkCode;
-      html.window.localStorage["dataPlanId"] =
-          selectedPlan["code"]?.toString() ?? "";
-      html.window.localStorage["dataAmount"] = amount.toString();
-
-      final initUrl = Uri.parse("$baseUrl/paystack/init");
-
-      final initRes = await http.post(
-        initUrl,
-        headers: {"Content-Type": "application/json"},
-        body: jsonEncode({
-          "amount": amountKobo,
-          "email": "user@example.com",
-          "reference": "data_${DateTime.now().millisecondsSinceEpoch}",
-        }),
-      );
-
-      final initData = jsonDecode(initRes.body);
-
-      if (initData["status"] != true) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(initData["message"] ?? "Payment init failed")),
-        );
-        return;
-      }
-
-      html.window.open(initData["authorization_url"], "_blank");
-
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text("Payment page opened in new tab")),
-      );
-
-      return;
-    }
-
-    // MOBILE PAYSTACK FLOW
-    bool paymentSuccess = false;
-
-    await FlutterPaystackPlus.openPaystackPopup(
-      context: context,
-      publicKey: "pk_test_xxx",
-      secretKey: "",
-      customerEmail: "user@example.com",
-      amount: amountKobo.toString(),
-      reference: "data_${DateTime.now().millisecondsSinceEpoch}",
-      currency: "NGN",
-      onClosed: () {
-        if (!paymentSuccess) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text("Payment failed or cancelled")),
-          );
-        }
-      },
-      onSuccess: () async {
-        paymentSuccess = true;
-        await _payWithWallet();
-      },
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text("Card-funded data vending is not connected to a verified backend flow yet. Please use your GiftPay wallet."),
+      ),
     );
   }
 
@@ -581,7 +556,7 @@ class _DataScreenState extends State<DataScreen> {
                   child: Padding(
                     padding: EdgeInsets.all(16),
                     child: Text(
-                      "No DATA billers are currently available from Monnify.",
+                      "No DATA networks are currently available from the active bill-payment provider.",
                       textAlign: TextAlign.center,
                     ),
                   ),
@@ -597,6 +572,27 @@ class _DataScreenState extends State<DataScreen> {
                   ),
                 ),
               ] else ...[
+                if (plans.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: Text(
+                      () {
+                        final prices = plans
+                            .map((p) => double.tryParse(p["price"]?.toString() ?? ""))
+                            .whereType<double>()
+                            .where((v) => v > 0)
+                            .toList();
+                        if (prices.isEmpty) return "Available data plans";
+                        prices.sort();
+                        final min = prices.first.toStringAsFixed(0);
+                        final max = prices.last.toStringAsFixed(0);
+                        return min == max
+                            ? "Available plan price: ₦$min"
+                            : "Available plan prices: ₦$min – ₦$max";
+                      }(),
+                      style: const TextStyle(color: Colors.white60, fontSize: 12),
+                    ),
+                  ),
                 DataCategorySection(
                   activeCategory: activeCategory,
                   categories: categories,
@@ -647,7 +643,7 @@ class _DataScreenState extends State<DataScreen> {
                 },
                 onPay: () {
                   if (payWithWallet) {
-                    _payWithWallet();
+                    _handleWalletPayment();
                   } else {
                     _payWithCard();
                   }

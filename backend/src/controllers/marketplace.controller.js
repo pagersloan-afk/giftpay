@@ -32,6 +32,10 @@ function fail(res, status, message) {
 function uidOf(req) {
   return String(req.user?.uid || "");
 }
+function maskedMerchantUid(uid) {
+  const value = String(uid || "");
+  return value.length > 8 ? `${value.slice(0, 3)}…${value.slice(-3)}` : "masked";
+}
 function positiveMoney(value) {
   const amount = Number(value);
   if (!Number.isFinite(amount) || amount <= 0 || amount > 100000000000) return null;
@@ -393,16 +397,31 @@ async function getSellerProducts(req, res) {
   if (!uid) return fail(res, 401, "Authentication required");
   const storefrontId = clean(req.query.storefrontId, 180);
   const seller = await getApprovedSeller(uid, storefrontId);
-  if (!seller) return fail(res, 403, "Approved storefront access required");
+  if (!seller) {
+    console.warn("[Marketplace seller products] Access denied", {
+      uid: maskedMerchantUid(uid),
+      storefrontIdType: storefrontId.startsWith("legacy_") ? "legacy" : storefrontId ? "storefront" : "missing",
+    });
+    return fail(res, 403, "Approved storefront access required");
+  }
   try {
     const snap = await db.collection(PRODUCTS).where("merchantUid", "==", uid).limit(300).get();
     const products = snap.docs.map(normalizeProduct).filter((p) => storefrontId ? (p.storefrontId === storefrontId || (!p.storefrontId && p.category === (seller.category || seller.businessCategory))) : (!p.storefrontId || p.storefrontId === seller.storefrontId)).sort((a, b) => {
       const millis = (v) => v && typeof v.toMillis === "function" ? v.toMillis() : 0;
       return millis(b.createdAt) - millis(a.createdAt);
     });
+    console.info("[Marketplace seller products] Loaded", {
+      uid: maskedMerchantUid(uid),
+      storefrontIdType: storefrontId.startsWith("legacy_") ? "legacy" : storefrontId ? "storefront" : "missing",
+      category: String(seller.category || seller.businessCategory || "unknown"),
+      productCount: products.length,
+    });
     return res.json({ status: true, products });
   } catch (error) {
-    console.error("Seller products error:", error.message || error);
+    console.error("[Marketplace seller products] Load failed", {
+      uid: maskedMerchantUid(uid),
+      error: String(error?.message || error).slice(0, 240),
+    });
     return fail(res, 500, "Unable to load your products");
   }
 }

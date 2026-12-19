@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:utilityhub/core/theme/giftpay_theme.dart';
 import 'notification_center.dart';
+import 'notification_navigation.dart';
 
 class NotificationScreen extends StatelessWidget {
   const NotificationScreen({super.key});
@@ -52,7 +53,7 @@ class NotificationScreen extends StatelessWidget {
                       ),
                       onDismissed: (_) => NotificationCenter.I.delete(n.id),
                       child: ListTile(
-                        onTap: () => NotificationCenter.I.markRead(n.id),
+                        onTap: () => openAppNotification(context, n),
                         leading: Icon(
                           n.read
                               ? Icons.notifications_none

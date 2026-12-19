@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:http/http.dart' as http;
 import 'package:utilityhub/config/api.dart';
 import 'success_dialog.dart';
@@ -50,7 +51,14 @@ class _DataProcessingScreenState extends State<DataProcessingScreen> {
         ApiConfig.api("/api/data/requery/${widget.requestId}"),
       );
 
-      final response = await http.get(uri);
+      final user = FirebaseAuth.instance.currentUser;
+      if (user == null) throw Exception("Please sign in again.");
+      final token = await user.getIdToken();
+      if (token == null || token.isEmpty) throw Exception("Authentication token unavailable.");
+      final response = await http.get(
+        uri,
+        headers: {"Authorization": "Bearer $token"},
+      );
       final body = jsonDecode(response.body);
 
       final data = body["data"] ?? {};

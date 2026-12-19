@@ -30,6 +30,7 @@ class AirtimeController {
   String selectedNetworkCode = "";
 
   Map<String, String> networkMap = {};
+  Map<String, Map<String, double>> networkLimits = {};
 
   List<RecentAirtimeNumber> recentNumbers = [];
 
@@ -109,22 +110,41 @@ class AirtimeController {
       }
 
       final rawNetworks = decoded["networks"];
+      final parsed = <String, String>{};
+      final parsedLimits = <String, Map<String, double>>{};
 
-      if (rawNetworks is! Map) {
-        debugPrint("[AIRTIME] No valid networks object returned by backend.");
+      if (rawNetworks is List) {
+        for (final raw in rawNetworks) {
+          if (raw is! Map) continue;
+          final code = (raw["code"] ?? raw["networkCode"] ?? "").toString().trim();
+          final name = (raw["name"] ?? raw["network"] ?? "").toString().trim();
+          if (code.isEmpty || name.isEmpty) continue;
+          parsed[name] = code;
+          final min = double.tryParse("${raw["minAmount"] ?? raw["minimumAmount"] ?? ""}");
+          final max = double.tryParse("${raw["maxAmount"] ?? raw["maximumAmount"] ?? ""}");
+          if (min != null || max != null) {
+            parsedLimits[code] = {
+              if (min != null && min > 0) "min": min,
+              if (max != null && max > 0) "max": max,
+            };
+          }
+        }
+      } else if (rawNetworks is Map) {
+        for (final entry in rawNetworks.entries) {
+          parsed[entry.key.toString()] = entry.value.toString();
+        }
+      } else {
+        debugPrint("[AIRTIME] No valid networks object or list returned by backend.");
         return;
       }
-
-      final parsed = rawNetworks.map(
-        (key, value) => MapEntry(key.toString(), value.toString()),
-      );
 
       if (parsed.isEmpty) {
-        debugPrint("[AIRTIME] Backend returned an empty network map.");
+        debugPrint("[AIRTIME] Backend returned an empty network list.");
         return;
       }
 
-      networkMap = Map<String, String>.from(parsed);
+      networkMap = parsed;
+      networkLimits = parsedLimits;
 
       if (!networkMap.values.contains(selectedNetworkCode)) {
         selectedNetworkCode = networkMap.values.first;
@@ -618,6 +638,13 @@ class AirtimeController {
   // ============================================================
   // NETWORK NAME FROM NETWORK CODE
   // ============================================================
+
+  String get selectedAmountRangeLabel {
+    final limits = networkLimits[selectedNetworkCode] ?? const <String, double>{};
+    final min = limits["min"] ?? 50;
+    final max = limits["max"] ?? 200000;
+    return "Allowed amount: ₦${min.toStringAsFixed(0)} – ₦${max.toStringAsFixed(0)}";
+  }
 
   String _networkNameFromCode(String code) {
     for (final entry in networkMap.entries) {

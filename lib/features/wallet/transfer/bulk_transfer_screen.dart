@@ -4,6 +4,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:utilityhub/config/api.dart';
+import 'bulk_transfer_success_screen.dart';
 
 class BulkRecipient {
   final String name, accountNumber, bankCode, bankName;
@@ -319,8 +320,8 @@ class _BulkTransferScreenState extends State<BulkTransferScreen> {
     );
   }
 
-  Future<void> _submit(String pin) async {
-    if (_loading) return;
+  Future<bool> _submit(String pin) async {
+    if (_loading) return false;
     setState(() => _loading = true);
 
     try {
@@ -368,6 +369,7 @@ class _BulkTransferScreenState extends State<BulkTransferScreen> {
             ),
           );
         }
+        return true;
       } else {
         throw Exception(
           decoded['message']?.toString() ??
@@ -380,6 +382,7 @@ class _BulkTransferScreenState extends State<BulkTransferScreen> {
           SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))),
         );
       }
+      return false;
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -414,11 +417,22 @@ class _BulkTransferScreenState extends State<BulkTransferScreen> {
 
     if (confirmed != true || !mounted) return;
 
-    await showDialog<void>(
+    final submitted = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
-      builder: (ctx) => _PinDialog(onSubmit: (pin) => _submit(pin)),
+      builder: (ctx) => _PinDialog(onSubmit: _submit),
     );
+
+    if (submitted == true && mounted && _batchReference != null) {
+      await Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => BulkTransferSuccessScreen(
+            batchReference: _batchReference!,
+            initialBatch: _lastResult ?? <String, dynamic>{},
+          ),
+        ),
+      );
+    }
   }
 
   Future<void> _refreshStatus() async {
@@ -1198,7 +1212,7 @@ class _RecipientDialogState extends State<_RecipientDialog> {
 }
 
 class _PinDialog extends StatefulWidget {
-  final Future<void> Function(String) onSubmit;
+  final Future<bool> Function(String) onSubmit;
 
   const _PinDialog({required this.onSubmit});
 
@@ -1243,10 +1257,14 @@ class _PinDialogState extends State<_PinDialog> {
                 }
 
                 setState(() => _busy = true);
-                await widget.onSubmit(_pin.text);
+                final submitted = await widget.onSubmit(_pin.text);
 
                 if (mounted) {
-                  setState(() => _busy = false);
+                  if (submitted) {
+                    Navigator.pop(context, true);
+                  } else {
+                    setState(() => _busy = false);
+                  }
                 }
               },
         child: _busy

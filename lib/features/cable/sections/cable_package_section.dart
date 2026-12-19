@@ -52,8 +52,29 @@ class CablePackageSection extends StatelessWidget {
             else if (packages.isEmpty)
               const Text("No packages loaded.", style: TextStyle(fontSize: 14))
             else
-              Row(
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  Builder(builder: (context) {
+                    final prices = packages
+                        .map((p) => double.tryParse('${p["amount"] ?? ""}'))
+                        .whereType<double>()
+                        .where((v) => v > 0)
+                        .toList()
+                      ..sort();
+                    if (prices.isEmpty) return const SizedBox.shrink();
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Text(
+                        prices.first == prices.last
+                            ? 'Available package price: ₦${prices.first.toStringAsFixed(0)}'
+                            : 'Available package prices: ₦${prices.first.toStringAsFixed(0)} – ₦${prices.last.toStringAsFixed(0)}',
+                        style: const TextStyle(fontSize: 12, color: Colors.white60),
+                      ),
+                    );
+                  }),
+                  Row(
+                    children: [
                   Expanded(
                     child: DropdownButtonFormField<String>(
                       isExpanded: true, // ⭐ prevents overflow
@@ -81,6 +102,8 @@ class CablePackageSection extends StatelessWidget {
                         onSelect(pkg["code"], pkg["amount"]);
                       },
                     ),
+                  ),
+                    ],
                   ),
                 ],
               ),

@@ -6,6 +6,7 @@ import 'package:utilityhub/core/giftpay_toast.dart';
 import 'package:utilityhub/core/theme/giftpay_theme.dart';
 import 'package:utilityhub/core/widgets/app_responsive_layout.dart';
 import 'package:utilityhub/core/widgets/giftpay_success_dialog.dart';
+import 'package:utilityhub/features/wallet/transfer/wigets/pin_entry_dialog.dart';
 
 import 'sections/betting_header_section.dart';
 import 'sections/betting_provider_section.dart';
@@ -205,6 +206,21 @@ class _BettingScreenState extends State<BettingScreen> {
       return;
     }
 
+    String enteredPin = "";
+    final pinResult = await showDialog<PinVerificationResult>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => PinEntryDialog(
+        onCompleted: (pin) async {
+          enteredPin = pin;
+          return const PinVerificationResult(status: PinVerificationStatus.success);
+        },
+        onChangeMethod: () {},
+      ),
+    );
+    if (!mounted || pinResult == null || !pinResult.isSuccess ||
+        !RegExp(r'^\d{4}$').hasMatch(enteredPin)) return;
+
     final currentUser = FirebaseAuth.instance.currentUser;
 
     if (currentUser == null) {
@@ -217,8 +233,8 @@ class _BettingScreenState extends State<BettingScreen> {
     });
 
     try {
-      final res = await GiftPayAPI.post("/api/betting/wallet/fund", {
-        "userId": currentUser.uid,
+      final res = await GiftPayAPI.postAuthenticated("/api/betting/wallet/fund", {
+        "transactionPin": enteredPin,
         "bettingCompany": provider,
         "customerId": customerId!.trim(),
         "amount": amount,

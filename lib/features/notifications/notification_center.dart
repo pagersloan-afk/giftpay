@@ -6,14 +6,18 @@ class AppNotification {
   final String id;
   final String title;
   final String body;
+  final String category;
   final DateTime createdAt;
+  final Map<String, dynamic> data;
   bool read;
 
   AppNotification({
     required this.id,
     required this.title,
     required this.body,
+    this.category = "system",
     required this.createdAt,
+    this.data = const {},
     this.read = false,
   });
 
@@ -23,7 +27,11 @@ class AppNotification {
       id: doc.id,
       title: data['title'] ?? '',
       body: data['body'] ?? '',
+      category: data['category']?.toString() ?? "system",
       createdAt: (data['createdAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
+      data: data['data'] is Map
+          ? Map<String, dynamic>.from(data['data'] as Map)
+          : <String, dynamic>{},
       read: data['read'] ?? false,
     );
   }

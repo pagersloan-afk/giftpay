@@ -33,25 +33,12 @@ class DataPaymentSection extends StatelessWidget {
 
         const SizedBox(height: 20),
 
-        Row(
-          children: [
-            Expanded(
-              child: RadioListTile<bool>(
-                value: true,
-                groupValue: payWithWallet,
-                onChanged: (v) => onPaymentMethodChanged(v!),
-                title: const Text("Wallet"),
-              ),
-            ),
-            Expanded(
-              child: RadioListTile<bool>(
-                value: false,
-                groupValue: payWithWallet,
-                onChanged: (v) => onPaymentMethodChanged(v!),
-                title: const Text("Card"),
-              ),
-            ),
-          ],
+        Align(
+          alignment: Alignment.centerLeft,
+          child: Text(
+            "Payment method: GiftPay Wallet",
+            style: TextStyle(color: themeColor, fontWeight: FontWeight.w700),
+          ),
         ),
 
         const SizedBox(height: 20),

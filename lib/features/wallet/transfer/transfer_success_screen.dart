@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import 'package:utilityhub/core/widgets/app_responsive_layout.dart';
 import 'package:utilityhub/features/wallet/flutterwave_transfer_receipt_screen.dart';
+import 'package:utilityhub/features/wallet/transaction_receipt_screen.dart';
 
 class TransferSuccessScreen extends StatelessWidget {
   final String amount;
@@ -10,6 +11,7 @@ class TransferSuccessScreen extends StatelessWidget {
   final String bank;
   final String account;
   final String? reference;
+  final bool isFlutterwave;
 
   const TransferSuccessScreen({
     super.key,
@@ -18,6 +20,7 @@ class TransferSuccessScreen extends StatelessWidget {
     required this.bank,
     required this.account,
     this.reference,
+    this.isFlutterwave = false,
   });
 
   static const Color _background = Color(0xFF0F1115);
@@ -260,7 +263,19 @@ class TransferSuccessScreen extends StatelessWidget {
                             onPressed: () {
                               Navigator.of(context).push(
                                 MaterialPageRoute(
-                                  builder: (_) => FlutterwaveTransferReceiptScreen(reference: reference!),
+                                  builder: (_) => isFlutterwave
+                                      ? FlutterwaveTransferReceiptScreen(reference: reference!)
+                                      : TransactionReceiptScreen(transaction: {
+                                          "type": "bank_transfer",
+                                          "title": "Bank transfer",
+                                          "amount": amount,
+                                          "accountName": name,
+                                          "accountNumber": account,
+                                          "bankName": bank,
+                                          "reference": reference,
+                                          "status": "success",
+                                          "date": DateTime.now().toIso8601String(),
+                                        }),
                                 ),
                               );
                             },

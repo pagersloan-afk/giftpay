@@ -4,6 +4,7 @@ const authMiddleware = require('../middleware/authMiddleware');
 const monnify = require('../controllers/transfer.controller');
 const paystack = require('../controllers/paystackTransfer.controller');
 const flutterwave = require('../controllers/flutterwaveTransfer.controller');
+const beneficiaries = require('../controllers/beneficiaries.controller');
 
 // Switch providers without changing Flutter API paths.
 const selected = String(process.env.TRANSFER_PROVIDER || 'monnify').trim().toLowerCase();
@@ -13,7 +14,8 @@ if (!['monnify', 'paystack', 'flutterwave'].includes(selected)) {
 }
 
 router.get('/banks', controller.getBanks);
-router.post('/resolve-account', controller.resolveAccount);
+router.get('/recent-beneficiaries', authMiddleware, beneficiaries.getRecentBeneficiaries);
+router.post('/resolve-account', authMiddleware, controller.resolveAccount);
 router.post('/transfer-to-bank', authMiddleware, controller.transferToBank);
 // Dynamic Flutterwave fee quote used by the transfer confirmation dialog.
 router.post('/flutterwave-transfer-fee-quote', authMiddleware, flutterwave.getTransferFeeQuote);

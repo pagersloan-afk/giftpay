@@ -10,6 +10,7 @@ import 'package:utilityhub/core/giftpay_api.dart';
 import 'package:utilityhub/core/giftpay_toast.dart';
 import 'package:utilityhub/core/widgets/app_responsive_layout.dart';
 import 'package:utilityhub/core/widgets/giftpay_success_dialog.dart';
+import 'package:utilityhub/features/wallet/transfer/wigets/pin_entry_dialog.dart';
 
 import 'sections/cable_header_section.dart';
 import 'sections/cable_provider_section.dart';
@@ -200,11 +201,26 @@ class _CableScreenState extends State<CableScreen> {
   }
 
   Future<void> _pay() async {
+    String enteredPin = "";
+    final pinResult = await showDialog<PinVerificationResult>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => PinEntryDialog(
+        onCompleted: (pin) async {
+          enteredPin = pin;
+          return const PinVerificationResult(status: PinVerificationStatus.success);
+        },
+        onChangeMethod: () {},
+      ),
+    );
+    if (!mounted || pinResult == null || !pinResult.isSuccess ||
+        !RegExp(r'^\d{4}$').hasMatch(enteredPin)) return;
+
     setState(() => submitting = true);
 
     try {
-      final res = await GiftPayAPI.post("/api/cable/wallet/pay", {
-        "userId": FirebaseAuth.instance.currentUser!.uid,
+      final res = await GiftPayAPI.postAuthenticated("/api/cable/wallet/pay", {
+        "transactionPin": enteredPin,
         "cable": provider,
         "packageCode": packageCode,
         "smartcard": smartcard,

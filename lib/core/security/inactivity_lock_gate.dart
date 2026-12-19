@@ -77,6 +77,7 @@ class _InactivityLockGateState extends State<InactivityLockGate>
   }
 
   Future<void> _unlock() async {
+    if (_checking) return;
     final pin = _pin.text.trim();
     if (!RegExp(r'^\d{4}$').hasMatch(pin)) {
       setState(() => _message = 'Enter your 4-digit transaction PIN.');

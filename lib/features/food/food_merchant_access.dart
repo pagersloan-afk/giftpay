@@ -34,6 +34,7 @@ class FoodMerchantAccess {
   static Future<bool> check() async {
     final user = FirebaseAuth.instance.currentUser;
     if (user == null) {
+      debugPrint('[GiftPay Marketplace diagnostic] Seller access: no signed-in Firebase user.');
       debugPrint('[GiftPay Marketplace access] DENIED: no Firebase user is signed in.');
       applicationStatus = 'not_applied';
       sellerProfile = {};
@@ -43,8 +44,11 @@ class FoodMerchantAccess {
     }
     final token = await user.getIdToken();
     if (token == null || token.isEmpty) throw Exception('Unable to authenticate this account.');
+    final accessUri = Uri.parse(ApiConfig.api('/api/food/merchant/access'));
+    debugPrint('[GiftPay Marketplace diagnostic] Seller access request: '
+        '${accessUri.scheme}://${accessUri.host}${accessUri.path}; tokenAvailable=true.');
     final response = await http.get(
-      Uri.parse(ApiConfig.api('/api/food/merchant/access')),
+      accessUri,
       headers: {'Authorization': 'Bearer $token', 'Accept': 'application/json'},
     );
     dynamic body;
@@ -52,6 +56,11 @@ class FoodMerchantAccess {
     if (response.statusCode < 200 || response.statusCode >= 300 || body is! Map) {
       throw Exception(body is Map ? '${body['message'] ?? 'Request failed.'}' : 'Request failed.');
     }
+    debugPrint('[GiftPay Marketplace diagnostic] Seller access response: '
+        'HTTP ${response.statusCode}; keys=${body.keys.toList()}; '
+        'hasAccess=${body['hasAccess']}; isSeller=${body['isSeller']}; '
+        'isMerchant=${body['isMerchant']}; applicationStatus=${body['applicationStatus']}; '
+        'storefrontCount=${body['storefronts'] is List ? (body['storefronts'] as List).length : 0}.');
     applicationStatus = '${body['applicationStatus'] ?? 'not_applied'}';
     sellerProfile = body['sellerProfile'] is Map ? Map<String, dynamic>.from(body['sellerProfile'] as Map) : {};
     selectedStorefront = {};
@@ -63,7 +72,12 @@ class FoodMerchantAccess {
     final chosen = approved.isNotEmpty ? approved.first : (storefronts.isNotEmpty ? storefronts.first : null);
     if (chosen != null) selectStorefront(chosen);
     businessCategory = '${selectedStorefront['category'] ?? sellerProfile['businessCategory'] ?? 'food'}';
-    return body['isSeller'] == true || body['isMerchant'] == true || approved.isNotEmpty;
+    final allowed = body['isSeller'] == true || body['isMerchant'] == true || approved.isNotEmpty;
+    debugPrint('[GiftPay Marketplace diagnostic] Seller access decision: '
+        'allowed=$allowed; approvedStorefronts=${approved.length}; '
+        'selectedCategory=$businessCategory; '
+        'selectedIdType=${storefrontId.startsWith('legacy_') ? 'legacy' : storefrontId.isEmpty ? 'missing' : 'storefront'}.');
+    return allowed;
   }
 
   static Future<String> apply({

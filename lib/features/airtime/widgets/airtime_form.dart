@@ -9,6 +9,7 @@ class AirtimeForm extends StatelessWidget {
 
   final Map<String, String> networkMap;
   final String selectedNetworkCode;
+  final String amountRangeLabel;
   final Color themeColor;
 
   final VoidCallback onAutoDetectNetwork;
@@ -25,6 +26,7 @@ class AirtimeForm extends StatelessWidget {
     required this.amountCtrl,
     required this.networkMap,
     required this.selectedNetworkCode,
+    required this.amountRangeLabel,
     required this.themeColor,
     required this.onAutoDetectNetwork,
     required this.onNetworkChanged,
@@ -269,7 +271,10 @@ class AirtimeForm extends StatelessWidget {
         TextField(
           controller: amountCtrl,
           keyboardType: TextInputType.number,
-          decoration: const InputDecoration(labelText: "Amount (min ₦50)"),
+          decoration: InputDecoration(
+            labelText: "Amount (₦)",
+            helperText: amountRangeLabel,
+          ),
         ),
       ],
     );

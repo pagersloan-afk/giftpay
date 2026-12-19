@@ -22,6 +22,10 @@ const moneyKobo = (v) => {
 };
 const naira = (k) => Math.round(k) / 100;
 const uidOf = (req) => String(req.user?.uid || '');
+const maskedMerchantUid = (uid) => {
+  const value = String(uid || '');
+  return value.length > 8 ? `${value.slice(0, 3)}…${value.slice(-3)}` : 'masked';
+};
 const fail = (res, status, message, code) => res.status(status).json({ status: false, ...(code ? { code } : {}), message });
 const hash = (v) => crypto.createHash('sha256').update(String(v)).digest('hex');
 const deliveryCodeSecret = () => String(process.env.FOOD_DELIVERY_CODE_SECRET || process.env.MARKETPLACE_DELIVERY_CODE_SECRET || '');
@@ -534,16 +538,34 @@ async function listSellerOrders(req, res) {
   try {
     let approved = false;
     let storefrontCategory = '';
+    let approvalReason = 'not_checked';
     if (storefrontId && !storefrontId.startsWith('legacy_')) {
       const store = await db.collection(STOREFRONTS).doc(storefrontId).get();
-      approved = store.exists && store.data()?.merchantUid === uid && store.data()?.status === 'approved' && store.data()?.isActive !== false;
-      storefrontCategory = clean(store.data()?.category, 60);
+      const data = store.exists ? store.data() || {} : {};
+      storefrontCategory = clean(data.category, 60);
+      approved = store.exists && data.merchantUid === uid && data.status === 'approved' && data.isActive !== false;
+      approvalReason = !store.exists ? 'storefront_not_found'
+        : data.merchantUid !== uid ? 'merchant_uid_mismatch'
+        : data.status !== 'approved' ? `status_${clean(data.status, 30) || 'missing'}`
+        : data.isActive === false ? 'inactive' : 'approved';
     } else {
       const seller = await db.collection(SELLERS).doc(uid).get();
-      approved = seller.exists && seller.data()?.status === 'approved' && seller.data()?.isActive !== false;
-      storefrontCategory = clean(seller.data()?.businessCategory || 'food', 60);
+      const data = seller.exists ? seller.data() || {} : {};
+      storefrontCategory = clean(data.businessCategory || 'food', 60);
+      approved = seller.exists && data.status === 'approved' && data.isActive !== false;
+      approvalReason = !seller.exists ? 'legacy_seller_record_not_found'
+        : data.status !== 'approved' ? `legacy_status_${clean(data.status, 30) || 'missing'}`
+        : data.isActive === false ? 'legacy_inactive' : 'approved';
     }
-    if (!approved) return fail(res, 403, 'Approved storefront access required');
+    if (!approved) {
+      console.warn('[Marketplace seller orders] Access denied', {
+        uid: maskedMerchantUid(uid),
+        storefrontIdType: storefrontId.startsWith('legacy_') ? 'legacy' : storefrontId ? 'storefront' : 'missing',
+        approvalReason,
+        category: storefrontCategory || 'unknown',
+      });
+      return fail(res, 403, 'Approved storefront access required');
+    }
 
     // Read both the canonical sellerUid and the merchantUid alias. This also
     // keeps orders created by earlier marketplace versions visible.
@@ -568,7 +590,12 @@ async function listSellerOrders(req, res) {
       const time = (v) => v?.toMillis ? v.toMillis() : (v?._seconds ? v._seconds * 1000 : (Date.parse(v) || 0));
       return time(b.createdAt) - time(a.createdAt);
     });
-    console.info('[Marketplace seller orders] Orders loaded', { merchantUid: uid, storefrontId: storefrontId || null, category: storefrontCategory || null, count: rows.length });
+    console.info('[Marketplace seller orders] Orders loaded', {
+      uid: maskedMerchantUid(uid),
+      storefrontIdType: storefrontId.startsWith('legacy_') ? 'legacy' : storefrontId ? 'storefront' : 'missing',
+      category: storefrontCategory || null,
+      count: rows.length,
+    });
     return res.json({ status: true, orders: rows });
   } catch (e) { console.error('Marketplace seller orders:', e.message || e); return fail(res, 500, 'Unable to load seller orders'); }
 }

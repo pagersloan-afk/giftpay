@@ -5,7 +5,7 @@ const { sendEmail } = require("../src/services/email.service");
 // SEND FCM PUSH NOTIFICATION
 // ============================================================
 
-async function sendPush(userId, title, body) {
+async function sendPush(userId, title, body, navigationData = {}) {
   try {
     const db = admin.firestore();
 
@@ -36,6 +36,9 @@ async function sendPush(userId, title, body) {
         title,
         body,
       },
+      data: Object.fromEntries(
+        Object.entries(navigationData || {}).map(([key, value]) => [key, String(value ?? "")])
+      ),
       android: {
         priority: "high",
       },
@@ -759,7 +762,8 @@ async function sendNotification(
   userId,
   title,
   body,
-  category = "system"
+  category = "system",
+  navigationData = {}
 ) {
   const db = admin.firestore();
 
@@ -826,6 +830,7 @@ async function sendNotification(
       title,
       body,
       category,
+      data: navigationData && typeof navigationData === "object" ? navigationData : {},
       createdAt: admin.firestore.Timestamp.now(),
       read: false,
     });
@@ -841,7 +846,8 @@ async function sendNotification(
   await sendPush(
     userId,
     title,
-    body
+    body,
+    navigationData
   );
 
   // ----------------------------------------------------------

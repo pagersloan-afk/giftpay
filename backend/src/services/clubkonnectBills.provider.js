@@ -206,7 +206,18 @@ function getMobileNetworks(raw) {
     }
 
     if (name && code) {
-      result.push({ code, name });
+      const minAmount = Number(
+        first?.MINIMUM_AMOUNT ?? first?.MIN_AMOUNT ?? first?.MINIMUM ?? first?.MIN ?? 0
+      );
+      const maxAmount = Number(
+        first?.MAXIMUM_AMOUNT ?? first?.MAX_AMOUNT ?? first?.MAXIMUM ?? first?.MAX ?? 0
+      );
+      result.push({
+        code,
+        name,
+        ...(Number.isFinite(minAmount) && minAmount > 0 ? { minAmount } : {}),
+        ...(Number.isFinite(maxAmount) && maxAmount > 0 ? { maxAmount } : {}),
+      });
     }
   }
 
@@ -367,8 +378,19 @@ async function getDataPlans(networkCode) {
       validity:
         p.PRODUCT_VALIDITY ||
         p.VALIDITY ||
+        p.VALIDITY_PERIOD ||
         p.validity ||
         "",
+
+      metadata: {
+        productCategory:
+          p.PRODUCT_CATEGORY || p.PRODUCT_TYPE || p.CATEGORY ||
+          p.CATEGORY_NAME || p.PLAN_TYPE || p.DATA_TYPE ||
+          p.productCategory || p.category || "",
+        durationUnit:
+          p.DURATION_UNIT || p.VALIDITY_UNIT || p.PERIOD_UNIT ||
+          p.durationUnit || p.validityUnit || "",
+      },
 
       raw: p,
     }))

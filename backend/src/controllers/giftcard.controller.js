@@ -8,7 +8,8 @@ const FXEngine = require("../../core/fx/fx_engine");
  */
 exports.buyGiftCard = async (req, res) => {
   try {
-    const { userId, brand, cardType, usdAmount } = req.body;
+    const userId = String(req.user?.uid || "").trim();
+    const { brand, cardType, usdAmount } = req.body || {};
 
     if (!userId || !brand || !cardType || !usdAmount) {
       return res.status(400).json({

@@ -40,6 +40,11 @@ function uidOf(req) {
   return req.user && req.user.uid ? String(req.user.uid) : "";
 }
 
+function maskedMerchantUid(uid) {
+  const value = String(uid || "");
+  return value.length > 8 ? `${value.slice(0, 3)}…${value.slice(-3)}` : "masked";
+}
+
 async function isMerchant(req) {
   const uid = uidOf(req);
   if (!uid) return false;
@@ -66,6 +71,7 @@ async function getMerchantAccess(req, res) {
   let applicationStatus = "not_applied";
   let sellerProfile = null;
   let storefronts = [];
+  let legacyRecordPresent = false;
   try {
     if (uid) {
       const [accountSnap, storeSnap, legacySnap, applicationSnap] = await Promise.all([
@@ -76,10 +82,17 @@ async function getMerchantAccess(req, res) {
       ]);
       storefronts = storeSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
       const legacy = legacySnap.exists ? legacySnap.data() || {} : null;
+      legacyRecordPresent = Boolean(legacy);
       // Existing single-category merchants remain visible as a virtual storefront
-      // until their record is migrated to merchantStorefronts.
-      if (legacy && !storefronts.some((s) => s.category === String(legacy.businessCategory || "food"))) {
-        const legacyCategory = String(legacy.businessCategory || "food");
+      // until their record is migrated to merchantStorefronts. A pending/inactive
+      // category application must not hide an already-approved legacy merchant.
+      const legacyCategory = String(legacy?.businessCategory || "food");
+      const hasCategoryStorefront = storefronts.some((s) => s.category === legacyCategory);
+      const hasApprovedCategoryStorefront = storefronts.some((s) =>
+        s.category === legacyCategory && s.status === "approved" && s.isActive !== false
+      );
+      if (legacy && (!hasCategoryStorefront ||
+          (legacy.status === "approved" && legacy.isActive !== false && !hasApprovedCategoryStorefront))) {
         const legacyCategoryNames = { food: "Food & Restaurants", fashion: "Fashion & Lifestyle", groceries: "Groceries & Supermarket", electronics: "Electronics & Gadgets", health_medical: "Health & Medical", home_living: "Home & Living", beauty: "Beauty & Personal Care", services: "Services & Professionals", automobiles: "Automobiles & Vehicles" };
         storefronts.push({
           id: String(legacy.storefrontId || `legacy_${legacyCategory}_${uid}`), merchantUid: uid,
@@ -119,10 +132,28 @@ async function getMerchantAccess(req, res) {
       }
     }
   } catch (err) {
-    console.error("Merchant access lookup error:", err.message || err);
+    console.error("[Marketplace seller access] Lookup failed", {
+      uid: maskedMerchantUid(uid),
+      error: String(err?.message || err).slice(0, 240),
+    });
     return fail(res, 500, "Unable to check seller access");
   }
   const approvedFood = storefronts.some((s) => s.category === "food" && s.status === "approved" && s.isActive !== false);
+  console.info("[Marketplace seller access] Decision", {
+    uid: maskedMerchantUid(uid),
+    authenticated: Boolean(uid),
+    hasLegacyMerchantRecord: legacyRecordPresent,
+    storefrontCount: storefronts.length,
+    storefronts: storefronts.map((store) => ({
+      idType: String(store.id || "").startsWith("legacy_") ? "legacy" : "storefront",
+      category: String(store.category || "unknown"),
+      status: String(store.status || "unknown"),
+      isActive: store.isActive !== false,
+    })),
+    hasAccess: merchant,
+    applicationStatus,
+    approvedFood,
+  });
   return res.json({
     status: true, hasAccess: merchant, isSeller: merchant, isMerchant: approvedFood,
     applicationStatus, sellerProfile, storefronts,

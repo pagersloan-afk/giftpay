@@ -39,14 +39,34 @@ async function sendMarketplaceOrderNotifications({ checkout, sellerOrderIds = []
   // In-app and push notifications are deliberately separated from receipt email.
   // The 'marketplace' category is not a transaction-email category in notify.js.
   try {
-    await sendNotification(checkout.customerUid, 'Order placed successfully', `Your GiftPay order ${checkout.id.slice(0, 12)} was placed. ${money(checkout.total)} is reserved pending fulfilment.`, 'marketplace');
+    await sendNotification(
+      checkout.customerUid,
+      'Order placed successfully',
+      `Your GiftPay order ${checkout.id.slice(0, 12)} was placed. ${money(checkout.total)} is reserved pending fulfilment.`,
+      'marketplace',
+      { targetType: 'marketplace_customer_order', checkoutId: checkout.id },
+    );
   } catch (error) {
     console.error('[Marketplace order notification] Customer notification failed:', error.message || error);
   }
-  const sellerUids = [...new Set(sellerOrders.map((order) => String(order.sellerUid || order.merchantUid || '')).filter(Boolean))];
-  await Promise.all(sellerUids.map(async (sellerUid) => {
-    try { await sendNotification(sellerUid, 'New marketplace order', 'You have a new GiftPay order to process.', 'marketplace'); }
-    catch (error) { console.error('[Marketplace order notification] Seller notification failed:', error.message || error); }
+  await Promise.all(sellerOrders.map(async (order) => {
+    const sellerUid = String(order.sellerUid || order.merchantUid || '');
+    if (!sellerUid) return;
+    try {
+      await sendNotification(
+        sellerUid,
+        'New marketplace order',
+        `You have a new order from ${String(order.storeName || 'your storefront')}.`,
+        'marketplace',
+        {
+          targetType: 'marketplace_seller_order',
+          orderId: String(order.id),
+          storefrontId: String(order.storefrontId || ''),
+        },
+      );
+    } catch (error) {
+      console.error('[Marketplace order notification] Seller notification failed:', error.message || error);
+    }
   }));
 
   const userSnap = await db.collection('users').doc(checkout.customerUid).get();
@@ -77,7 +97,13 @@ async function sendMarketplaceOrderStatusNotification({ userId, order = {}, stat
   const store = String(order.storeName || 'A seller');
   const message = `${store}: your order ${labels[status] || `status changed to ${status}`}.`;
   const suffix = checkoutStatus ? ` Overall checkout status: ${checkoutStatus.replaceAll('_', ' ')}.` : '';
-  await sendNotification(userId, 'GiftPay order update', `${message}${suffix}`, 'marketplace');
+  await sendNotification(
+    userId,
+    'GiftPay order update',
+    `${message}${suffix}`,
+    'marketplace',
+    { targetType: 'marketplace_customer_order', orderId: String(order.id || ''), checkoutId: String(order.checkoutId || '') },
+  );
 }
 
 async function sendMarketplaceSellerCancellationNotification({ sellerUid, order = {} }) {
@@ -89,6 +115,7 @@ async function sendMarketplaceSellerCancellationNotification({ sellerUid, order 
     'Marketplace order cancelled',
     `${store}: the customer cancelled order ${orderRef}. The customer refund has been processed and tracked stock has been restored where available.`,
     'marketplace',
+    { targetType: 'marketplace_seller_order', orderId: String(order.id || ''), storefrontId: String(order.storefrontId || '') },
   );
 }
 

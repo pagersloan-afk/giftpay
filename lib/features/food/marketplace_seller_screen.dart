@@ -14,7 +14,13 @@ import 'package:utilityhub/features/food/food_merchant_screen.dart';
 import 'package:utilityhub/features/food/food_merchant_sections/merchant_chat_inbox_screen.dart';
 
 class MarketplaceSellerScreen extends StatefulWidget {
-  const MarketplaceSellerScreen({super.key});
+  final String? initialOrderId;
+  final String? initialStorefrontId;
+  const MarketplaceSellerScreen({
+    super.key,
+    this.initialOrderId,
+    this.initialStorefrontId,
+  });
 
   @override
   State<MarketplaceSellerScreen> createState() => _MarketplaceSellerScreenState();
@@ -33,7 +39,9 @@ class _MarketplaceSellerScreenState extends State<MarketplaceSellerScreen> {
   String? _error;
   String get _category => FoodMerchantAccess.businessCategory;
   String get _storeName => '${FoodMerchantAccess.sellerProfile['storeName'] ?? 'My GiftPay Store'}';
-  String get _storefrontId => FoodMerchantAccess.storefrontId;
+  String get _storefrontId => (widget.initialStorefrontId ?? '').trim().isNotEmpty
+      ? widget.initialStorefrontId!.trim()
+      : FoodMerchantAccess.storefrontId;
 
   static const _categoryNames = {
     'food': 'Food & Restaurants',
@@ -66,11 +74,19 @@ class _MarketplaceSellerScreenState extends State<MarketplaceSellerScreen> {
   Future<void> _loadProducts() async {
     setState(() { _loading = true; _error = null; });
     try {
+      final productsUri = _uri('/api/marketplace/seller/products')
+          .replace(queryParameters: {'storefrontId': _storefrontId});
+      debugPrint('[GiftPay Marketplace diagnostic] Seller products request: '
+          '${productsUri.scheme}://${productsUri.host}${productsUri.path}; '
+          'storefrontIdType=${_storefrontId.startsWith('legacy_') ? 'legacy' : _storefrontId.isEmpty ? 'missing' : 'storefront'}.');
       final response = await http.get(
-        _uri('/api/marketplace/seller/products').replace(queryParameters: {'storefrontId': _storefrontId}),
+        productsUri,
         headers: {'Authorization': 'Bearer ${await _token()}', 'Accept': 'application/json'},
       );
       final body = jsonDecode(response.body);
+      debugPrint('[GiftPay Marketplace diagnostic] Seller products response: '
+          'HTTP ${response.statusCode}; success=${body is Map ? body['status'] : 'invalid-json'}; '
+          'productCount=${body is Map && body['products'] is List ? (body['products'] as List).length : 0}.');
       if (response.statusCode < 200 || response.statusCode >= 300 || body is! Map || body['status'] != true) {
         throw Exception(body is Map ? body['message'] ?? 'Unable to load products' : 'Unable to load products');
       }
@@ -80,6 +96,8 @@ class _MarketplaceSellerScreenState extends State<MarketplaceSellerScreen> {
           ? rows.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()
           : []);
     } catch (e) {
+      debugPrint('[GiftPay Marketplace diagnostic] Seller products failed: ${e.runtimeType}: '
+          '${e.toString().replaceAll(RegExp(r'Bearer\s+\S+'), 'Bearer [redacted]')}');
       if (mounted) setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
     } finally {
       if (mounted) setState(() => _loading = false);
@@ -180,18 +198,30 @@ class _MarketplaceSellerScreenState extends State<MarketplaceSellerScreen> {
     );
   }
 
-  Future<void> _showSellerOrders() async {
+  Future<void> _showSellerOrders({String? initialOrderId}) async {
     List<Map<String, dynamic>> orders = [];
     bool loading = true;
     String? error;
     Future<void> load(StateSetter update) async {
       try {
-        final response = await http.get(_uri('/api/marketplace/seller/orders').replace(queryParameters: {'storefrontId': _storefrontId}), headers: {'Authorization': 'Bearer ${await _token()}', 'Accept': 'application/json'});
+        final ordersUri = _uri('/api/marketplace/seller/orders')
+            .replace(queryParameters: {'storefrontId': _storefrontId});
+        debugPrint('[GiftPay Marketplace diagnostic] Seller orders request: '
+            '${ordersUri.scheme}://${ordersUri.host}${ordersUri.path}; '
+            'storefrontIdType=${_storefrontId.startsWith('legacy_') ? 'legacy' : _storefrontId.isEmpty ? 'missing' : 'storefront'}.');
+        final response = await http.get(ordersUri, headers: {'Authorization': 'Bearer ${await _token()}', 'Accept': 'application/json'});
         final body = jsonDecode(response.body);
+        debugPrint('[GiftPay Marketplace diagnostic] Seller orders response: '
+            'HTTP ${response.statusCode}; success=${body is Map ? body['status'] : 'invalid-json'}; '
+            'orderCount=${body is Map && body['orders'] is List ? (body['orders'] as List).length : 0}.');
         if (response.statusCode < 200 || response.statusCode >= 300 || body is! Map || body['status'] != true) throw Exception(body is Map ? body['message'] ?? 'Unable to load orders' : 'Unable to load orders');
         orders = body['orders'] is List ? (body['orders'] as List).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList() : [];
         error = null;
-      } catch (e) { error = e.toString().replaceFirst('Exception: ', ''); }
+      } catch (e) {
+        debugPrint('[GiftPay Marketplace diagnostic] Seller orders failed: ${e.runtimeType}: '
+            '${e.toString().replaceAll(RegExp(r'Bearer\s+\S+'), 'Bearer [redacted]')}');
+        error = e.toString().replaceFirst('Exception: ', '');
+      }
       loading = false;
       update(() {});
     }
@@ -202,7 +232,16 @@ class _MarketplaceSellerScreenState extends State<MarketplaceSellerScreen> {
         title: const Text('Marketplace orders', style: TextStyle(color: Colors.white)),
         content: SizedBox(width: 520, child: loading ? const Center(child: CircularProgressIndicator()) : error != null ? Text(error!, style: const TextStyle(color: Colors.white)) : orders.isEmpty ? const Text('No marketplace orders yet.', style: TextStyle(color: _muted)) : ListView(shrinkWrap: true, children: [
           for (final order in orders) ...[
-            ListTile(contentPadding: EdgeInsets.zero, title: Text('Order ${order['id']}', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800)), subtitle: Text('${order['items'] is List ? (order['items'] as List).length : 0} item(s) • ₦${order['total'] ?? order['subtotal']} • ${order['status']} • payment: ${order['paymentStatus'] ?? 'unknown'}', style: const TextStyle(color: _muted)), trailing: PopupMenuButton<String>(onSelected: (status) async {
+            ListTile(
+              tileColor: initialOrderId != null && '${order['id']}' == initialOrderId
+                  ? _blue.withOpacity(.18)
+                  : null,
+              contentPadding: EdgeInsets.zero,
+              title: Text(
+                '${order['id']}' == initialOrderId ? 'New order • ${order['id']}' : 'Order ${order['id']}',
+                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800),
+              ),
+              subtitle: Text('${order['items'] is List ? (order['items'] as List).length : 0} item(s) • ₦${order['total'] ?? order['subtotal']} • ${order['status']} • payment: ${order['paymentStatus'] ?? 'unknown'}', style: const TextStyle(color: _muted)), trailing: PopupMenuButton<String>(onSelected: (status) async {
               if (status == 'cancelled') {
                 final confirmed = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
                   backgroundColor: _navy,
@@ -813,6 +852,11 @@ class _MarketplaceSellerScreenState extends State<MarketplaceSellerScreen> {
   void initState() {
     super.initState();
     _loadProducts();
+    if (widget.initialOrderId != null && widget.initialOrderId!.trim().isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _showSellerOrders(initialOrderId: widget.initialOrderId);
+      });
+    }
   }
 
   @override

@@ -242,7 +242,8 @@ exports.fetchDataPlansController = async (req, res) => {
 // }
 // ============================================================
 exports.walletPayData = async (req, res) => {
-  const { userId, phone, network, planId } = req.body || {};
+  const userId = req.user?.uid;
+  const { phone, network, planId } = req.body || {};
 
   console.log("\n================ MONNIFY WALLET PAY DATA ================");
   console.log("Incoming data purchase:", {
@@ -648,7 +649,12 @@ exports.walletPayData = async (req, res) => {
 // ORDER_COMPLETED / ORDER_FAILED / PENDING.
 // ============================================================
 exports.requeryDataController = async (req, res) => {
+  const userId = String(req.user?.uid || "").trim();
   const requestId = String(req.params.requestId || "").trim();
+
+  if (!userId) {
+    return res.status(401).json({ status: false, code: "AUTH_REQUIRED", message: "Please sign in again." });
+  }
 
   if (!requestId) {
     return res.status(400).json({
@@ -665,50 +671,20 @@ exports.requeryDataController = async (req, res) => {
       "Data purchase is still processing"
     );
 
-    // Find the wallet transaction belonging to this request.
-    // The existing Flutter contract only sends requestId, so this
-    // preserves that contract without inventing a new client field.
-    const walletsSnapshot = await admin
-      .firestore()
-      .collection("wallets")
-      .get();
-
-    let userId = null;
-    let walletRef = null;
-
-    for (const doc of walletsSnapshot.docs) {
-      const transactions = Array.isArray(doc.data()?.transactions)
-        ? doc.data().transactions
-        : [];
-
-      if (transactions.some((transaction) => transaction?.id === requestId)) {
-        userId = doc.id;
-        walletRef = admin.firestore().collection("wallets").doc(userId);
-        break;
-      }
-    }
-
-    // Always return provider status to Flutter, even if the wallet
-    // transaction cannot be found.
-    if (!walletRef) {
-      return res.json({
-        status: true,
-        data: {
-          status:
-            providerStatus === "SUCCESS" || providerStatus === "SUCCESSFUL"
-              ? "ORDER_COMPLETED"
-              : providerStatus === "FAILED" ||
-                  providerStatus === "FAILURE" ||
-                  providerStatus === "DECLINED" ||
-                  providerStatus === "REVERSED"
-                ? "ORDER_FAILED"
-                : providerStatus || "PENDING",
-          remark,
-        },
-      });
-    }
-
+    // Only inspect the authenticated user's wallet. Never scan all wallets
+    // from a client-triggered status endpoint.
+    const walletRef = admin.firestore().collection("wallets").doc(userId);
     const walletDoc = await walletRef.get();
+    if (!walletDoc.exists) {
+      return res.status(404).json({ status: false, message: "Wallet not found." });
+    }
+    const ownedTransactions = Array.isArray(walletDoc.data()?.transactions)
+      ? walletDoc.data().transactions
+      : [];
+    if (!ownedTransactions.some((transaction) => transaction?.id === requestId)) {
+      return res.status(404).json({ status: false, message: "Transaction not found." });
+    }
+
     const walletData = walletDoc.data() || {};
     const transactions = Array.isArray(walletData.transactions)
       ? [...walletData.transactions]

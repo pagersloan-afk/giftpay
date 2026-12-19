@@ -10,12 +10,12 @@ const {
 
 exports.walletFundBetting = async (req, res) => {
   try {
+    const userId = req.user?.uid;
     const {
-      userId,
       bettingCompany,
       customerId,
       amount,
-    } = req.body;
+    } = req.body || {};
 
     console.log("[BETTING FUND][INCOMING]", {
       userId,

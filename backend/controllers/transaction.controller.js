@@ -212,10 +212,12 @@ exports.getTransactionHistory = async (req, res) => {
 
         const recipients = Array.isArray(batch.recipients)
           ? batch.recipients
-          : [];
+          : Array.isArray(batch.items)
+            ? batch.items
+            : [];
 
         const recipientCount =
-          Number(batch.recipientCount ?? batch.totalRecipients) ||
+          Number(batch.recipientCount ?? batch.totalRecipients ?? batch.itemCount) ||
           recipients.length;
 
         const totalAmount = Number(
@@ -242,6 +244,12 @@ exports.getTransactionHistory = async (req, res) => {
           status: batch.status || "pending",
           recipientCount,
           recipients,
+          items: recipients,
+          totalFees: Number(batch.totalFees) || 0,
+          totalDebited: Number(batch.totalDebited) || totalAmount,
+          refunded: batch.refunded === true,
+          refundAmount: Number(batch.refundAmount) || 0,
+          refundReason: batch.refundReason || "",
           successfulCount: Number(
             batch.successfulCount ?? batch.successful_count ?? 0
           ),

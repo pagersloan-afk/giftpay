@@ -21,6 +21,9 @@ class DataPlanGridSection extends StatelessWidget {
   Widget build(BuildContext context) {
     final formatter = NumberFormat("#,##0", "en_US");
 
+    final width = MediaQuery.of(context).size.width;
+    final columns = width >= 1100 ? 4 : width >= 700 ? 3 : 2;
+
     return SizedBox(
       height: isWeb
           ? MediaQuery.of(context).size.height * 0.60
@@ -28,10 +31,10 @@ class DataPlanGridSection extends StatelessWidget {
       child: GridView.builder(
         itemCount: plans.length,
         gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-          crossAxisCount: 2,
-          childAspectRatio: isWeb ? 1.35 : 0.95,
-          crossAxisSpacing: 14,
-          mainAxisSpacing: 14,
+          crossAxisCount: columns,
+          childAspectRatio: isWeb ? 1.75 : 1.35,
+          crossAxisSpacing: 10,
+          mainAxisSpacing: 10,
         ),
         physics: const BouncingScrollPhysics(),
         shrinkWrap: false,
@@ -48,7 +51,7 @@ class DataPlanGridSection extends StatelessWidget {
             onTap: () => onSelect(plan["id"].toString()),
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 180),
-              padding: const EdgeInsets.all(14),
+              padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(
                 color: Colors.white.withOpacity(0.06), // GP‑1
                 borderRadius: BorderRadius.circular(16),
@@ -66,20 +69,29 @@ class DataPlanGridSection extends StatelessWidget {
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
-                      fontSize: 15,
+                      fontSize: 13,
                       fontWeight: FontWeight.w600,
-                      color: Colors.white, // GP‑1 text
+                      color: Colors.white,
                     ),
                   ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 5),
                   Text(
                     "₦$formattedPrice",
                     style: TextStyle(
-                      fontSize: 14,
+                      fontSize: 13,
                       fontWeight: FontWeight.w700,
                       color: themeColor,
                     ),
                   ),
+                  if ((plan["validity"] ?? "").toString().trim().isNotEmpty) ...[
+                    const SizedBox(height: 3),
+                    Text(
+                      plan["validity"].toString(),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 10, color: Colors.white54),
+                    ),
+                  ],
                 ],
               ),
             ),

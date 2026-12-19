@@ -158,14 +158,13 @@ async function finalizeWallet({ userId, reference, outcome, raw, category, descr
   return { cashback, refundIssued };
 }
 
-async function findWalletTransaction(reference) {
-  const wallets = await db.collection("wallets").get();
-  for (const doc of wallets.docs) {
-    const transactions = Array.isArray(doc.data()?.transactions) ? doc.data().transactions : [];
-    const txn = transactions.find((item) => item?.id === reference);
-    if (txn) return { userId: doc.id, txn };
-  }
-  return null;
+async function findWalletTransaction(reference, userId) {
+  if (!userId) return null;
+  const doc = await db.collection("wallets").doc(userId).get();
+  if (!doc.exists) return null;
+  const transactions = Array.isArray(doc.data()?.transactions) ? doc.data().transactions : [];
+  const txn = transactions.find((item) => item?.id === reference);
+  return txn ? { userId, txn } : null;
 }
 
 async function processQuery({ userId, reference, orderId, category, description }) {
@@ -208,8 +207,8 @@ exports.walletPayAirtime = async (req, res) => {
     const cleanPhone = String(phone || "").trim();
     const amountInt = Number(amount);
     const networkCode = String(network || "").trim();
-    if (!cleanPhone || !networkCode || !Number.isInteger(amountInt) || amountInt < 50) {
-      return res.status(400).json({ status: false, message: "Enter a valid phone number, network and amount (minimum ₦50)." });
+    if (!cleanPhone || !networkCode || !Number.isInteger(amountInt) || amountInt < 50 || amountInt > 200000) {
+      return res.status(400).json({ status: false, message: "Enter a valid phone number and network. Airtime must be between ₦50 and ₦200,000." });
     }
     const feeResult = FeeEngine.airtime(amountInt);
     const userPays = Number(feeResult.userPays);
@@ -282,9 +281,11 @@ exports.getDataPlans = async (req, res) => {
 };
 
 exports.walletPayData = async (req, res) => {
-  const { userId, phone, network, planId } = req.body || {};
+  const userId = String(req.user?.uid || "").trim();
+  const { phone, network, planId } = req.body || {};
   try {
-    if (!userId || !phone || !network || !planId) return res.status(400).json({ status: false, message: "Missing userId, phone, network or planId" });
+    if (!userId) return res.status(401).json({ status: false, code: "AUTH_REQUIRED", message: "Please sign in again." });
+    if (!phone || !network || !planId) return res.status(400).json({ status: false, message: "Missing phone, network or planId" });
     const cleanPhone = String(phone).trim();
     const networkCode = String(network).trim();
     const plans = await ck.getDataPlans(networkCode);
@@ -321,8 +322,10 @@ exports.walletPayData = async (req, res) => {
 
 exports.requeryData = async (req, res) => {
   try {
+    const userId = String(req.user?.uid || "").trim();
     const reference = String(req.params.requestId || "").trim();
-    const found = await findWalletTransaction(reference);
+    if (!userId) return res.status(401).json({ status: false, code: "AUTH_REQUIRED", message: "Please sign in again." });
+    const found = await findWalletTransaction(reference, userId);
     if (!found) return res.json({ status: true, data: { status: "PENDING", remark: "Transaction not found yet" } });
     const result = await processQuery({ userId: found.userId, reference, orderId: found.txn.providerReference, category: "data", description: `Data Purchase (${found.txn.phone || ""})` });
     return res.json({ status: true, data: { status: result.status === "SUCCESS" ? "ORDER_COMPLETED" : result.status === "FAILED" ? "ORDER_FAILED" : "PENDING", remark: messageOf(result.raw, "Data purchase status checked") } });
@@ -519,9 +522,11 @@ exports.processQuery = processQuery;
 
 exports.requeryBills = async (req, res) => {
   try {
+    const userId = String(req.user?.uid || "").trim();
     const reference = String(req.query.reference || "").trim();
+    if (!userId) return res.status(401).json({ status: false, code: "AUTH_REQUIRED", message: "Please sign in again." });
     if (!reference) return res.status(400).json({ status: false, message: "reference is required" });
-    const found = await findWalletTransaction(reference);
+    const found = await findWalletTransaction(reference, userId);
     if (!found) return res.status(404).json({ status: false, message: "Transaction not found" });
     const category = String(found.txn.title || "").toLowerCase().includes("airtime") ? "airtime" : "data";
     const result = await processQuery({ userId: found.userId, reference, orderId: found.txn.providerReference, category, description: found.txn.title || `${category} purchase` });

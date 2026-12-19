@@ -168,6 +168,7 @@ class _AirtimeScreenState extends State<AirtimeScreen> {
                     amountCtrl: controller.amountCtrl,
                     networkMap: controller.networkMap,
                     selectedNetworkCode: controller.selectedNetworkCode,
+                    amountRangeLabel: controller.selectedAmountRangeLabel,
                     themeColor: themeColor,
                     recentNumbers: controller.recentNumbers,
 

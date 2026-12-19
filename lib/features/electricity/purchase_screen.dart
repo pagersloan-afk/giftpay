@@ -237,7 +237,11 @@ class _PurchaseElectricityScreenState extends State<PurchaseElectricityScreen> {
                 ),
                 const SizedBox(height: 24),
                 TextFormField(
-                  decoration: const InputDecoration(labelText: 'Amount (₦)', border: OutlineInputBorder()),
+                  decoration: const InputDecoration(
+                    labelText: 'Amount (₦)',
+                    helperText: 'GiftPay minimum: ₦200. ClubKonnect does not publish a universal maximum in its API guide.',
+                    border: OutlineInputBorder(),
+                  ),
                   keyboardType: TextInputType.number,
                   onChanged: (value) => amount = value.trim(),
                   validator: (value) {

@@ -29,6 +29,7 @@ class BettingAmountSection extends StatelessWidget {
               },
               decoration: const InputDecoration(
                 hintText: "Enter amount (min ₦100)",
+                helperText: "GiftPay minimum: ₦100. ClubKonnect does not publish a universal maximum in its public API guide.",
                 border: OutlineInputBorder(),
               ),
             ),

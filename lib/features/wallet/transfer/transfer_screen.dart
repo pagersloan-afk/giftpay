@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -9,7 +10,7 @@ import 'package:intl/intl.dart';
 import 'package:utilityhub/config/api.dart';
 import 'package:utilityhub/core/theme/giftpay_theme.dart';
 import 'package:utilityhub/core/widgets/app_responsive_layout.dart';
-import 'wigets/successful_dialog.dart';
+import 'transfer_success_screen.dart';
 
 import 'package:utilityhub/features/wallet/transfer/bank_selection_screen.dart';
 import 'package:utilityhub/features/wallet/transfer/wigets/transfer_notice_card.dart';
@@ -41,11 +42,14 @@ class _TransferScreenState extends State<TransferScreen> {
   bool resolving = false;
   bool loadingBanks = true;
   bool submitting = false;
+  Timer? _accountResolveTimer;
 
   List<dynamic> banks = [];
+  List<Map<String, dynamic>> recentBeneficiaries = [];
   double? walletBalance;
   String? _pendingOtpReference;
   String? _pendingFlutterwaveReceiptReference;
+  Map<String, String>? _pendingTransferSuccessDetails;
 
   @override
   void initState() {
@@ -53,6 +57,7 @@ class _TransferScreenState extends State<TransferScreen> {
 
     _loadBanks();
     _loadWalletBalance();
+    _loadRecentBeneficiaries();
   }
 
   @override
@@ -60,6 +65,7 @@ class _TransferScreenState extends State<TransferScreen> {
     amountCtrl.dispose();
     accountCtrl.dispose();
     descriptionCtrl.dispose();
+    _accountResolveTimer?.cancel();
 
     super.dispose();
   }
@@ -115,9 +121,7 @@ class _TransferScreenState extends State<TransferScreen> {
 
       final data = jsonDecode(response.body);
 
-      if (!mounted) {
-        return;
-      }
+      if (!mounted) return;
 
       if (data["status"] == true) {
         setState(() {
@@ -140,14 +144,112 @@ class _TransferScreenState extends State<TransferScreen> {
     }
   }
 
+  Future<void> _loadRecentBeneficiaries() async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) return;
+    try {
+      final token = await user.getIdToken();
+      if (token == null || token.isEmpty) return;
+      final response = await http.get(
+        Uri.parse(ApiConfig.api("/api/transfer/recent-beneficiaries")),
+        headers: {"Authorization": "Bearer $token"},
+      );
+      final data = jsonDecode(response.body);
+      if (!mounted || response.statusCode < 200 || response.statusCode >= 300 ||
+          data is! Map || data["status"] != true) return;
+      final rows = data["beneficiaries"];
+      setState(() {
+        recentBeneficiaries = rows is List
+            ? rows.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()
+            : [];
+      });
+    } catch (_) {
+      // Recent recipients are an enhancement; transfer remains usable if unavailable.
+    }
+  }
+
+  List<Map<String, dynamic>> get _matchingRecentBeneficiaries {
+    final typed = accountCtrl.text.replaceAll(RegExp(r"\D"), "");
+    final matches = recentBeneficiaries.where((item) {
+      final number = (item["accountNumber"] ?? "").toString();
+      return typed.isEmpty || number.startsWith(typed);
+    }).take(5).toList();
+    return matches;
+  }
+
+  void _onAccountChanged(String value) {
+    _accountResolveTimer?.cancel();
+    if (mounted) {
+      setState(() {
+        if (resolvedName != null) resolvedName = null;
+      });
+    }
+    if (value.trim().length == 10) {
+      _accountResolveTimer = Timer(
+        const Duration(milliseconds: 450),
+        _resolveAccount,
+      );
+    }
+  }
+
+  void _selectRecentBeneficiary(Map<String, dynamic> item) {
+    final bankCode = item["bankCode"]?.toString();
+    final savedBankName = item["bankName"]?.toString();
+    final matchedBank = banks.where((raw) =>
+        raw is Map && raw["code"]?.toString() == bankCode).cast<Map>().toList();
+    final bankName = matchedBank.isNotEmpty
+        ? matchedBank.first["name"]?.toString()
+        : savedBankName;
+    _accountResolveTimer?.cancel();
+    setState(() {
+      selectedBankCode = bankCode;
+      selectedBankName = (bankName == null || bankName.isEmpty) ? bankCode : bankName;
+      accountCtrl.text = item["accountNumber"]?.toString() ?? "";
+      resolvedName = null;
+    });
+    _resolveAccount();
+  }
+
+  Widget _recentBeneficiarySuggestions() {
+    final matches = _matchingRecentBeneficiaries;
+    if (matches.isEmpty || resolvedName != null) return const SizedBox.shrink();
+    return Container(
+      margin: const EdgeInsets.only(top: 8),
+      decoration: BoxDecoration(
+        color: const Color(0xFF111827),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Colors.white12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Padding(
+            padding: EdgeInsets.fromLTRB(12, 10, 12, 4),
+            child: Text("Recent beneficiaries", style: TextStyle(color: Colors.white70, fontSize: 12, fontWeight: FontWeight.w700)),
+          ),
+          for (final item in matches)
+            ListTile(
+              dense: true,
+              visualDensity: VisualDensity.compact,
+              leading: const Icon(Icons.history, color: Color(0xFF75A1FF), size: 18),
+              title: Text("${item["accountName"] ?? "Beneficiary"}", style: const TextStyle(color: Colors.white, fontSize: 13)),
+              subtitle: Text("${item["accountNumber"]} • ${item["bankName"] ?? item["bankCode"]}", style: const TextStyle(color: Colors.white60, fontSize: 11)),
+              onTap: () => _selectRecentBeneficiary(item),
+            ),
+        ],
+      ),
+    );
+  }
+
   // ============================================================
   // ACCOUNT NAME ENQUIRY
   // ============================================================
 
   Future<void> _resolveAccount() async {
     final acct = accountCtrl.text.trim();
+    final bankCode = selectedBankCode;
 
-    if (acct.length != 10 || selectedBankCode == null) {
+    if (acct.length != 10 || bankCode == null) {
       return;
     }
 
@@ -158,15 +260,26 @@ class _TransferScreenState extends State<TransferScreen> {
     }
 
     try {
+      final user = FirebaseAuth.instance.currentUser;
+      if (user == null) return;
+      final token = await user.getIdToken();
+      if (token == null || token.isEmpty) return;
       final response = await http.post(
         Uri.parse(ApiConfig.api("/api/transfer/resolve-account")),
-        headers: {"Content-Type": "application/json"},
-        body: jsonEncode({"bankCode": selectedBankCode, "accountNumber": acct}),
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": "Bearer $token",
+        },
+        body: jsonEncode({"bankCode": bankCode, "accountNumber": acct}),
       );
 
       final data = jsonDecode(response.body);
 
-      if (!mounted) {
+      // Ignore stale responses if the user changed the account or bank
+      // while this account-name enquiry was still in progress.
+      if (!mounted ||
+          accountCtrl.text.trim() != acct ||
+          selectedBankCode != bankCode) {
         return;
       }
 
@@ -460,19 +573,15 @@ class _TransferScreenState extends State<TransferScreen> {
         }
 
         if (transferStatus == "SUCCESS" || transferStatus == "COMPLETED") {
-          if (mounted) {
-            final amount = double.tryParse(amountCtrl.text.trim()) ?? 0;
-
-            await showTransferSuccessDialog(
-              context: context,
-              amount: NumberFormat("#,##0.00").format(amount),
-              name: resolvedName ?? 'the beneficiary',
-              bank: selectedBankName ?? 'Bank transfer',
-              account: accountCtrl.text.trim(),
-              reference: responseData?["requestId"]?.toString(),
-            );
-          }
-
+          final amount = double.tryParse(amountCtrl.text.trim()) ?? 0;
+          _pendingTransferSuccessDetails = {
+            "amount": NumberFormat("#,##0.00").format(amount),
+            "name": resolvedName ?? "the beneficiary",
+            "bank": selectedBankName ?? "Bank transfer",
+            "account": accountCtrl.text.trim(),
+            "reference": responseData?["requestId"]?.toString() ?? "",
+            "provider": responseData?["provider"]?.toString() ?? "monnify",
+          };
           return const PinVerificationResult(
             status: PinVerificationStatus.success,
           );
@@ -482,19 +591,42 @@ class _TransferScreenState extends State<TransferScreen> {
             transferStatus == "AWAITING_PROCESSING" ||
             transferStatus == "IN_PROGRESS" ||
             transferStatus == "PENDING_RECONCILIATION") {
+          if (reference.isNotEmpty) {
+            final finalStatus = provider == "flutterwave"
+                ? await _pollFlutterwaveTransferStatus(reference)
+                : await _pollMonnifyTransferStatus(reference);
+            if (!mounted) {
+              return const PinVerificationResult(status: PinVerificationStatus.success);
+            }
+            if (finalStatus == "SUCCESS" || finalStatus == "COMPLETED") {
+              final amount = double.tryParse(amountCtrl.text.trim()) ?? 0;
+              _pendingTransferSuccessDetails = {
+                "amount": NumberFormat("#,##0.00").format(amount),
+                "name": resolvedName ?? "the beneficiary",
+                "bank": selectedBankName ?? "Bank transfer",
+                "account": accountCtrl.text.trim(),
+                "reference": reference,
+                "provider": provider,
+              };
+              return const PinVerificationResult(status: PinVerificationStatus.success);
+            }
+            if (finalStatus == "FAILED") {
+              const message = "The bank transfer was not completed. Check your transaction history for the final status and any refund.";
+              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text(message)));
+              return const PinVerificationResult(status: PinVerificationStatus.error, message: message);
+            }
+          }
           if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(
                 content: Text(
-                  backendMessage ??
-                      "Transfer is being processed. Please check the transfer status before retrying.",
+                  "Transfer submitted. Final settlement is still being confirmed. Reference: $reference. Please do not send it again.",
                 ),
+                duration: const Duration(seconds: 6),
               ),
             );
           }
-          return const PinVerificationResult(
-            status: PinVerificationStatus.success,
-          );
+          return const PinVerificationResult(status: PinVerificationStatus.success);
         }
 
         // ======================================================
@@ -633,6 +765,20 @@ class _TransferScreenState extends State<TransferScreen> {
     if (flutterwaveReference != null && flutterwaveReference.isNotEmpty) {
       _pendingFlutterwaveReceiptReference = null;
       await _showFlutterwaveTransferSuccess(flutterwaveReference);
+      return;
+    }
+
+    final successDetails = _pendingTransferSuccessDetails;
+    if (result?.isSuccess == true && successDetails != null) {
+      _pendingTransferSuccessDetails = null;
+      await _openTransferSuccess(
+        amount: successDetails["amount"]!,
+        name: successDetails["name"]!,
+        bank: successDetails["bank"]!,
+        account: successDetails["account"]!,
+        reference: successDetails["reference"],
+        isFlutterwave: successDetails["provider"]?.toLowerCase() == "flutterwave",
+      );
       return;
     }
 
@@ -866,8 +1012,8 @@ class _TransferScreenState extends State<TransferScreen> {
 
     // A create-transfer response may be NEW/PENDING. Poll the provider-backed
     // endpoint briefly and show success only after Flutterwave confirms it.
-    for (var attempt = 0; attempt < 4; attempt++) {
-      if (attempt > 0) await Future.delayed(const Duration(milliseconds: 1500));
+    for (var attempt = 0; attempt < 15; attempt++) {
+      if (attempt > 0) await Future.delayed(const Duration(seconds: 2));
       if (!mounted) return "PENDING";
 
       try {
@@ -910,19 +1056,73 @@ class _TransferScreenState extends State<TransferScreen> {
     return "PENDING";
   }
 
+  Future<String> _pollMonnifyTransferStatus(String reference) async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) return "PENDING";
+
+    // The transfer request may be accepted before Monnify reports its final
+    // settlement. Re-query the existing reference; never create another transfer.
+    for (var attempt = 0; attempt < 15; attempt++) {
+      if (attempt > 0) await Future.delayed(const Duration(seconds: 2));
+      if (!mounted) return "PENDING";
+      try {
+        final token = await user.getIdToken(true);
+        if (token == null || token.isEmpty) continue;
+        final response = await http.get(
+          Uri.parse(ApiConfig.api(
+            '/api/transfer/transfer-status/${Uri.encodeComponent(reference)}',
+          )),
+          headers: {'Authorization': 'Bearer $token'},
+        ).timeout(const Duration(seconds: 7));
+        if (response.statusCode < 200 || response.statusCode >= 300) continue;
+        final decoded = jsonDecode(response.body);
+        if (decoded is! Map) continue;
+        final rawData = decoded['data'];
+        final data = rawData is Map ? Map<String, dynamic>.from(rawData) : <String, dynamic>{};
+        final status = (decoded['transferStatus'] ?? data['status'] ?? data['transactionStatus'] ?? '')
+            .toString().toUpperCase();
+        if (['SUCCESS', 'SUCCESSFUL', 'COMPLETED'].contains(status)) return 'SUCCESS';
+        if (['FAILED', 'REVERSED', 'CANCELLED', 'CANCELED', 'EXPIRED'].contains(status)) return 'FAILED';
+      } catch (_) {
+        // A status lookup failure is not evidence of success or failure.
+      }
+    }
+    return 'PENDING';
+  }
+
   Future<void> _showFlutterwaveTransferSuccess(String reference) async {
     if (!mounted) return;
-
     final amount = double.tryParse(amountCtrl.text.trim()) ?? 0;
-    final formattedAmount = NumberFormat("#,##0.00").format(amount);
-
-    await showTransferSuccessDialog(
-      context: context,
-      amount: formattedAmount,
-      name: resolvedName ?? 'the beneficiary',
-      bank: selectedBankName ?? 'Bank transfer',
+    await _openTransferSuccess(
+      amount: NumberFormat("#,##0.00").format(amount),
+      name: resolvedName ?? "the beneficiary",
+      bank: selectedBankName ?? "Bank transfer",
       account: accountCtrl.text.trim(),
       reference: reference,
+      isFlutterwave: true,
+    );
+  }
+
+  Future<void> _openTransferSuccess({
+    required String amount,
+    required String name,
+    required String bank,
+    required String account,
+    String? reference,
+    bool isFlutterwave = false,
+  }) async {
+    if (!mounted) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => TransferSuccessScreen(
+          amount: amount,
+          name: name,
+          bank: bank,
+          account: account,
+          reference: reference,
+          isFlutterwave: isFlutterwave,
+        ),
+      ),
     );
   }
 
@@ -957,13 +1157,13 @@ class _TransferScreenState extends State<TransferScreen> {
           response.statusCode < 300 &&
           (status == 'SUCCESS' || status == 'COMPLETED')) {
         final amount = double.tryParse(amountCtrl.text.trim()) ?? 0;
-        await showTransferSuccessDialog(
-          context: context,
+        await _openTransferSuccess(
           amount: NumberFormat('#,##0.00').format(amount),
-          name: resolvedName ?? 'the beneficiary',
-          bank: selectedBankName ?? 'Bank transfer',
+          name: resolvedName ?? "the beneficiary",
+          bank: selectedBankName ?? "Bank transfer",
           account: accountCtrl.text.trim(),
           reference: reference,
+          isFlutterwave: true,
         );
       } else {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1093,9 +1293,10 @@ class _TransferScreenState extends State<TransferScreen> {
                     resolvedName: resolvedName,
                     resolving: resolving,
                     onSelectBank: _openBankSelector,
-                    onAccountChanged: (_) => _resolveAccount(),
+                    onAccountChanged: _onAccountChanged,
                     accountController: accountCtrl,
                   ),
+                  _recentBeneficiarySuggestions(),
 
                   // ==================================================
                   // AMOUNT
